@@ -1,0 +1,376 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// OWNER: company owner, full access incl. managing admins.
+/// ADMIN: sees and messages every group and conversation, manages staff.
+/// STAFF: creates groups, sees only their own groups and those contacts' chats.
+enum Role {
+  OWNER
+  ADMIN
+  STAFF
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  AUDIO
+  VIDEO
+  DOCUMENT
+  STICKER
+  LOCATION
+  TEMPLATE
+  UNSUPPORTED
+}
+
+enum MessageStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED
+  RECEIVED
+}
+
+enum BroadcastStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         Role     @default(STAFF)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  lastLoginAt  DateTime?
+
+  sessions         Session[]
+  groups           Group[]       @relation("GroupCreator")
+  groupFolders     GroupFolder[] @relation("GroupFolderCreator")
+  messages         Message[]     @relation("MessageSender")
+  broadcasts       Broadcast[]
+  addedMembers     GroupMember[]
+  contactsCreated  Contact[]     @relation("ContactCreator")
+  auditLogs        AuditLog[]
+  waAccess         UserWaAccess[]
+}
+
+/// User-created folder for organizing groups in the Groups list.
+model GroupFolder {
+  id          String   @id @default(cuid())
+  name        String
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  createdBy User    @relation("GroupFolderCreator", fields: [createdById], references: [id])
+  groups    Group[]
+
+  @@index([createdById])
+}
+
+/// A Meta WhatsApp Cloud API phone number (business line) this company uses.
+/// Staff are assigned which lines they may use for groups/contacts/chats.
+model WaPhoneLine {
+  id            String   @id @default(cuid())
+  /// Meta phone_number_id (matches Conversation.waPhoneNumberId).
+  phoneNumberId String   @unique
+  /// Human-readable number, e.g. +94771234567.
+  displayPhone  String
+  label         String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  users UserWaAccess[]
+}
+
+model UserWaAccess {
+  userId       String
+  waPhoneLineId String
+  createdAt    DateTime @default(now())
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  line WaPhoneLine @relation(fields: [waPhoneLineId], references: [id], onDelete: Cascade)
+
+  @@id([userId, waPhoneLineId])
+  @@index([waPhoneLineId])
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  refreshTokenHash String    @unique
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  userAgent        String?
+  ip               String?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// A WhatsApp end user. Phone is stored as WhatsApp ID (digits only, country code, no +).
+model Contact {
+  id            String    @id @default(cuid())
+  phone         String    @unique
+  name          String?
+  waProfileName String?
+  /// Staff/admin who first saved this contact (new chat or directory). Grants STAFF access without a group.
+  createdById   String?
+  optedOutAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  createdBy     User?          @relation("ContactCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  memberships   GroupMember[]
+  conversations Conversation[]
+
+  @@index([createdById])
+  @@index([name])
+}
+
+model Group {
+  id          String    @id @default(cuid())
+  name        String
+  description String?
+  createdById String
+  folderId    String?
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  createdBy  User          @relation("GroupCreator", fields: [createdById], references: [id])
+  folder     GroupFolder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  members    GroupMember[]
+  broadcasts Broadcast[]
+  messages   Message[]
+
+  @@index([createdById])
+  @@index([folderId])
+}
+
+model GroupMember {
+  groupId    String
+  contactId  String
+  addedById  String?
+  addedAt    DateTime  @default(now())
+  /// Soft-remove from group messaging; stays listed under Archived until unarchived.
+  archivedAt DateTime?
+
+  group   Group   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  addedBy User?   @relation(fields: [addedById], references: [id], onDelete: SetNull)
+
+  @@id([groupId, contactId])
+  @@index([contactId])
+  @@index([groupId, archivedAt])
+}
+
+/// One private 1:1 thread per contact per business phone number.
+model Conversation {
+  id              String    @id @default(cuid())
+  contactId       String
+  waPhoneNumberId String
+  lastMessageAt   DateTime?
+  lastInboundAt   DateTime?
+  unreadCount     Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  contact  Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@unique([contactId, waPhoneNumberId])
+  @@index([lastMessageAt])
+}
+
+model Message {
+  id             String           @id @default(cuid())
+  conversationId String
+  direction      MessageDirection
+  type           MessageType
+  body           String?
+  mediaKey       String?
+  mediaMime      String?
+  mediaFilename  String?
+  mediaSize      Int?
+  waMediaId        String?
+  templateName     String?
+  templateLanguage String?
+  templateParams   Json?
+  waMessageId      String?          @unique
+  status         MessageStatus
+  errorCode      String?
+  errorMessage   String?
+  /// Internal only: which staff member sent it. Never exposed to WhatsApp recipients.
+  sentById       String?
+  broadcastId    String?
+  /// Group context the message was sent from (broadcast or reply from group view).
+  groupId        String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sentBy       User?        @relation("MessageSender", fields: [sentById], references: [id], onDelete: SetNull)
+  broadcast    Broadcast?   @relation(fields: [broadcastId], references: [id], onDelete: SetNull)
+  group        Group?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
+
+  @@index([conversationId, createdAt])
+  @@index([broadcastId])
+}
+
+model Broadcast {
+  id               String          @id @default(cuid())
+  groupId          String
+  createdById      String
+  type             MessageType
+  body             String?
+  mediaKey         String?
+  mediaMime        String?
+  mediaFilename    String?
+  mediaSize        Int?
+  waMediaId        String?
+  templateName     String?
+  templateLanguage String?
+  templateParams   Json?
+  status           BroadcastStatus @default(QUEUED)
+  totalRecipients  Int             @default(0)
+  sentCount        Int             @default(0)
+  failedCount      Int             @default(0)
+  skippedCount     Int             @default(0)
+  createdAt        DateTime        @default(now())
+  completedAt      DateTime?
+
+  group     Group     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  createdBy User      @relation(fields: [createdById], references: [id])
+  messages  Message[]
+
+  @@index([groupId, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  entityType String?
+  entityId   String?
+  meta       Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([userId])
+}
+
+/// Only templates authored here. Existing Meta templates never get imported.
+model ManagedTemplate {
+  id             String   @id @default(cuid())
+  wabaId         String
+  name           String
+  language       String
+  category       String
+  body           String
+  header         String?
+  footer         String?
+  variables      Json     @default("[]")
+  samples        Json
+  revision       Int      @default(1)
+  workflow       String   @default("DRAFT")
+  metaId         String?
+  metaStatus     String?
+  effectiveCategory String?
+  rejection      String?
+  lastSyncedAt   DateTime?
+  createdById    String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  discardedAt    DateTime?
+  submissions    TemplateSubmission[]
+
+  @@unique([wabaId, metaId])
+  @@index([wabaId, updatedAt(sort: Desc), id], map: "ManagedTemplate_page")
+  @@index([wabaId, workflow])
+}
+
+/// Immutable request snapshot. Only processing timestamps and outcome change.
+model TemplateSubmission {
+  id            String   @id @default(cuid())
+  templateId    String
+  revision      Int
+  wabaId        String
+  actorId       String
+  snapshot      Json
+  state         String   @default("QUEUED")
+  createdAt     DateTime @default(now())
+  startedAt     DateTime?
+  completedAt   DateTime?
+  metaId        String?
+  errorCode     String?
+  template      ManagedTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+
+  @@unique([templateId, revision])
+  @@index([wabaId, state, createdAt])
+}
+
+/// Identifiers intentionally survive removal of the actor account.
+model TemplateStatusEvent {
+  id           String   @id @default(cuid())
+  wabaId       String
+  templateId   String
+  submissionId String?
+  status       String
+  reason       String?
+  source       String
+  createdAt    DateTime @default(now())
+
+  @@index([wabaId, templateId, createdAt])
+}
+
+model TemplatePermission {
+  wabaId     String
+  userId     String
+  canEdit    Boolean  @default(false)
+  canSubmit  Boolean  @default(false)
+  updatedAt  DateTime @updatedAt
+
+  @@id([wabaId, userId])
+}
+
+/// One replaceable wake-up per WABA, acknowledged only after reconciliation.
+model TemplateSyncHint {
+  wabaId String @id
+  generation String
+}
+
+model TemplateAudit {
+  id         String   @id @default(cuid())
+  wabaId     String
+  actorId    String?
+  action     String
+  entityId   String
+  createdAt  DateTime @default(now())
+
+  @@index([wabaId, createdAt])
+}

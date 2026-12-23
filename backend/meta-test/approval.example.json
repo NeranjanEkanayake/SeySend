@@ -1,0 +1,8 @@
+{
+  "nonProductionOnly": false,
+  "allowedWaba": "",
+  "allowedPhoneId": "",
+  "allowSubmission": false,
+  "allowMessage": false,
+  "testRecipients": []
+}

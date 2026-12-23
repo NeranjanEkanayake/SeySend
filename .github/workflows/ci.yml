@@ -1,0 +1,34 @@
+name: SeySend CI (Manual Build & Typecheck)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install backend dependencies
+        run: npm --prefix backend ci
+      - name: Generate Prisma client
+        run: npm --prefix backend run prisma:generate
+      - name: Backend typecheck and build
+        run: |
+          npm --prefix backend run typecheck
+          npm --prefix backend run build
+      - name: Install app dependencies
+        run: npm --prefix app ci
+      - name: App typecheck and web build
+        env:
+          CI: "1"
+          EXPO_NO_DOTENV: "1"
+          EXPO_NO_TELEMETRY: "1"
+        run: |
+          npm --prefix app run typecheck
+          npm --prefix app run build:web

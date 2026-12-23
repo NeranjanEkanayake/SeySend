@@ -1,0 +1,5 @@
+*.exe
+*.apk
+*.blockmap
+!version.json
+!README.md

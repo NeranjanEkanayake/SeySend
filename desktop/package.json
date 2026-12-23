@@ -1,0 +1,61 @@
+{
+  "name": "seysend-desktop",
+  "version": "1.0.0",
+  "description": "SeySend for Windows",
+  "main": "main.js",
+  "author": "Seyquanta Labs (Pvt) Ltd",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis portable"
+  },
+  "build": {
+    "appId": "com.seyquantalabs.seysend",
+    "productName": "SeySend",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "SeySend",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^42.11.18",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "tar": "^7.5.23",
+    "minimatch": "^11.0.8"
+  }
+}

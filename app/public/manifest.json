@@ -1,0 +1,22 @@
+{
+  "name": "SeySend",
+  "short_name": "SeySend",
+  "description": "SeySend — Business Messaging by Seyquanta Labs (Pvt) Ltd",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F3F5F7",
+  "theme_color": "#0D1B37",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/favicon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

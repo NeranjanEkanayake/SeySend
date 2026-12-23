@@ -1,0 +1,13 @@
+{
+  "desktop": {
+    "version": "1.0.0",
+    "setupUrl": "/downloads/SeySend-Setup-1.0.0.exe",
+    "notes": "Initial SeySend desktop shell release."
+  },
+  "android": {
+    "version": "1.0.0",
+    "versionCode": 1,
+    "apkUrl": "/downloads/SeySend-1.0.0.apk",
+    "notes": "Initial SeySend Android release."
+  }
+}

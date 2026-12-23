@@ -1,0 +1,28 @@
+name: seysend-meta-test
+services:
+  probe:
+    image: node:22-bookworm-slim
+    pull_policy: never
+    command: ["node", "/probe/run.mjs"]
+    working_dir: /probe
+    read_only: true
+    restart: "no"
+    stdin_open: true
+    tty: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [graph]
+    volumes:
+      - ./run.mjs:/probe/run.mjs:ro
+      - ./probe.mjs:/probe/probe.mjs:ro
+      - ./account.local.json:/probe/account.json:ro
+      - ./approval.local.json:/probe/approval.json:ro
+      - attempts:/attempts
+    secrets: [test_token]
+networks:
+  graph:
+volumes:
+  attempts:
+secrets:
+  test_token:
+    file: ./token.secret

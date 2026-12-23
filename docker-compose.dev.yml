@@ -1,0 +1,21 @@
+# Local development data stores for SeySend (isolated project, ports, and volumes).
+# Run the API, worker, and app with npm on your machine:
+#   docker compose -f docker-compose.dev.yml up -d
+name: seysend-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: seysend
+      POSTGRES_PASSWORD: seysend
+      POSTGRES_DB: seysend
+    ports: ["127.0.0.1:55433:5432"]
+    volumes: [seysend-pgdata-dev:/var/lib/postgresql/data]
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6380:6379"]
+
+volumes:
+  seysend-pgdata-dev:

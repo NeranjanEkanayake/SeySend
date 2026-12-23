@@ -1,0 +1,33 @@
+name: Optional SeySend review check
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Reviewed full main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: seysend-release-review
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Require current main and independent review before merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          RELEASE_REVIEWER: ${{ vars.RELEASE_REVIEWER }}
+        run: node .github/scripts/check-release.mjs

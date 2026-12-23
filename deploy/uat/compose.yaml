@@ -1,0 +1,70 @@
+# Standalone synthetic UAT only. No production env_file, proxy, image tag or route.
+name: seysend-uat
+x-service: &service
+  image: seysend-uat-backend:${UAT_RELEASE:?UAT release required}
+  networks: [sandbox]
+  volumes: [uat-media:/data/media]
+  depends_on:
+    db: {condition: service_healthy}
+    cache: {condition: service_healthy}
+  environment:
+    NODE_ENV: production
+    TRUST_PROXY: "1"
+    PUBLIC_API_URL: http://127.0.0.1:18081
+    CORS_ORIGINS: http://127.0.0.1:18081
+    DATABASE_URL: postgresql://seysend_uat:${UAT_DB_PASSWORD:?required}@db:5432/seysend_uat
+    REDIS_URL: redis://cache:6379
+    JWT_ACCESS_SECRET: ${UAT_ACCESS:?required}
+    JWT_MEDIA_SECRET: ${UAT_MEDIA:?required}
+    WA_WEBHOOK_VERIFY_TOKEN: ${UAT_VERIFY:?required}
+    WA_DRY_RUN: "true"
+    WA_BUSINESS_ACCOUNT_ID: "900000000001"
+    STORAGE_DRIVER: local
+    MEDIA_DIR: /data/media
+    TEMPLATE_MANAGEMENT_ENABLED: "true"
+    TEMPLATE_SUBMISSION_ENABLED: "false"
+    TEMPLATE_STATUS_SYNC_ENABLED: "false"
+    TEMPLATE_STATUS_WEBHOOK_ENABLED: "false"
+services:
+  proxy:
+    image: caddy:2-alpine
+    ports: ["127.0.0.1:18081:8080"]
+    networks: [front, sandbox]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./web:/srv/web:ro"]
+    depends_on: [api]
+  api:
+    <<: *service
+    build: ../../backend
+  worker:
+    <<: *service
+    command: ["node", "dist/src/worker.js"]
+  db:
+    image: postgres:17-alpine
+    networks: [sandbox]
+    environment:
+      POSTGRES_USER: seysend_uat
+      POSTGRES_DB: seysend_uat
+      POSTGRES_PASSWORD: ${UAT_DB_PASSWORD:?required}
+    volumes: [uat-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "seysend_uat", "-d", "seysend_uat"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  cache:
+    image: redis:7-alpine
+    networks: [sandbox]
+    volumes: [uat-cache:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+networks:
+  front:
+  sandbox:
+    internal: true
+volumes:
+  uat-db:
+  uat-cache:
+  uat-media:
