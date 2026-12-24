@@ -54,6 +54,11 @@ const schema = z.object({
   /** ISO country used when staff enter local numbers without a country code. */
   DEFAULT_PHONE_COUNTRY: z.string().length(2).default("LK"),
 
+  /** Server-side package limits (single source of truth; not editable by customers). */
+  PACKAGE_NAME: z.string().default("Enterprise 40 Plus"),
+  PACKAGE_MAX_USERS: z.coerce.number().int().min(1).default(40),
+  PACKAGE_MAX_ACTIVE_WA_LINES: z.coerce.number().int().min(1).default(3),
+
   /** Daily groups Excel email (optional — skipped when SMTP is incomplete). */
   SMTP_HOST: z.string().optional().default(""),
   SMTP_PORT: z.coerce.number().default(587),

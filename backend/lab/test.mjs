@@ -1,6 +1,7 @@
 import { setup, fail, login, api, ready, check } from "./setup.mjs";
 import { messaging } from "./messaging.mjs";
 import { management } from "./management.mjs";
+import { enterprise } from "./enterprise.mjs";
 import { createRedis } from "../src/lib/redis.ts";
 import { prisma } from "../src/lib/prisma.ts";
 import assert from "node:assert/strict";
@@ -18,6 +19,7 @@ try {
   check("all three logins, session refresh and disabled module");
   await messaging({ owner, staff, admin });
   await management({ owner, staff, admin });
+  await enterprise({ owner });
   await verifyHistory();
   const redis = createRedis();
   const info = await redis.info("memory");

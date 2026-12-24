@@ -23,13 +23,14 @@ async function main() {
       logger.error("Template worker shutdown failed");
       process.exitCode = 1;
     } finally {
-      limit.unref();
+      clearTimeout(limit);
+      process.exit(process.exitCode ?? 0);
     }
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 }
-main().catch(() => {
+await main().catch(() => {
   logger.error("Template worker failed to start");
   process.exit(1);
 });

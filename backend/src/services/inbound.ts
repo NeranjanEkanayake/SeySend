@@ -91,6 +91,7 @@ interface WaStatus {
 interface WaWebhookPayload {
   object?: string;
   entry?: {
+    id?: string;
     changes?: {
       field: string;
       value: {
@@ -315,7 +316,11 @@ function inboundPhone(from: string): string {
   return normalizePhone(from.trim().startsWith("+") ? from.trim() : `+${digits}`) ?? digits;
 }
 
-async function handleInbound(m: WaInboundMessage, profileName?: string): Promise<void> {
+async function handleInbound(
+  m: WaInboundMessage,
+  profileName: string | undefined,
+  phoneNumberId?: string,
+): Promise<void> {
   if (await prisma.message.findUnique({ where: { waMessageId: m.id }, select: { id: true } })) return;
 
   // Even error details and unsupported payloads can contain message text or codes.
@@ -328,7 +333,7 @@ async function handleInbound(m: WaInboundMessage, profileName?: string): Promise
     create: { phone, waProfileName: profileName },
     update: profileName ? { waProfileName: profileName } : {},
   });
-  const conversation = await getOrCreateConversation(contact.id);
+  const conversation = await getOrCreateConversation(contact.id, phoneNumberId);
   const mapped = mapInbound(m);
   const receivedAt = new Date(Number(m.timestamp) * 1000);
 
@@ -364,7 +369,7 @@ async function handleInbound(m: WaInboundMessage, profileName?: string): Promise
     await inboundMediaQueue.add("download", { messageId: message.id, waMediaId: mapped.media.id });
   }
 
-  const audience = await contactAudience(contact.id);
+  const audience = await contactAudience(contact.id, conversation.waPhoneNumberId);
   emitTo(audience.rooms, "message:new", serializeMessage(message));
   emitTo(audience.rooms, "conversation:update", {
     ...serializeConversation({ ...updatedConversation, messages: [message] }),
@@ -375,9 +380,16 @@ async function handleInbound(m: WaInboundMessage, profileName?: string): Promise
 const STATUS_RANK: Record<string, number> = { QUEUED: 0, SENT: 1, DELIVERED: 2, READ: 3 };
 
 /** Returns false if the message isn't known yet (status raced ahead of our DB write). */
-async function handleStatus(s: WaStatus): Promise<boolean> {
-  const message = await prisma.message.findUnique({ where: { waMessageId: s.id } });
+async function handleStatus(s: WaStatus, phoneNumberId?: string): Promise<boolean> {
+  const message = await prisma.message.findUnique({
+    where: { waMessageId: s.id },
+    include: { conversation: { select: { waPhoneNumberId: true } } },
+  });
   if (!message) return false;
+  if (phoneNumberId && message.conversation.waPhoneNumberId !== phoneNumberId) {
+    logger.warn("Ignoring status update whose phone_number_id does not match message conversation");
+    return true;
+  }
 
   let next: MessageStatus | null = null;
   let errorCode: string | undefined;
@@ -399,9 +411,16 @@ async function handleStatus(s: WaStatus): Promise<boolean> {
   const updated = await prisma.message.update({
     where: { id: message.id },
     data: { status: next, errorCode, errorMessage },
-    include: { sentBy: { select: { id: true, name: true } }, conversation: { select: { contactId: true } } },
+    include: {
+      sentBy: { select: { id: true, name: true } },
+      conversation: { select: { contactId: true, waPhoneNumberId: true } },
+    },
   });
-  emitTo(await roomsForContact(updated.conversation.contactId), "message:update", serializeMessage(updated));
+  emitTo(
+    await roomsForContact(updated.conversation.contactId, updated.conversation.waPhoneNumberId),
+    "message:update",
+    serializeMessage(updated),
+  );
 
   if (next === "FAILED" && message.broadcastId && message.status !== "QUEUED") {
     await onBroadcastDeliveryFailed(message.broadcastId);
@@ -410,6 +429,34 @@ async function handleStatus(s: WaStatus): Promise<boolean> {
 }
 
 export class StatusNotReadyError extends Error {}
+
+/** Resolve whether an inbound webhook phone_number_id belongs to an active configured line. */
+async function resolveInboundLine(
+  phoneNumberId: string | undefined,
+  entryWabaId: string | undefined,
+): Promise<string | null> {
+  if (!phoneNumberId) {
+    return config.WA_PHONE_NUMBER_ID || null;
+  }
+  const line = await prisma.waPhoneLine.findUnique({ where: { phoneNumberId } });
+  if (line) {
+    if (!line.isActive || line.status === "DISCONNECTED") {
+      logger.warn("Quarantining webhook for disabled/disconnected WhatsApp business number");
+      return null;
+    }
+    if (line.wabaId && entryWabaId && line.wabaId !== entryWabaId) {
+      logger.warn("Quarantining webhook with mismatched WABA ID for configured phone number");
+      return null;
+    }
+    return line.phoneNumberId;
+  }
+  // Fallback only if this exact phone_number_id matches WA_PHONE_NUMBER_ID in single-line config.
+  if (config.WA_PHONE_NUMBER_ID && phoneNumberId === config.WA_PHONE_NUMBER_ID) {
+    return phoneNumberId;
+  }
+  logger.warn("Quarantining webhook for unknown WhatsApp business phone_number_id");
+  return null;
+}
 
 /** Worker: processes one webhook delivery from Meta. Idempotent; Meta may redeliver. */
 export async function processWebhook(raw: unknown, attemptsMade: number): Promise<void> {
@@ -421,23 +468,20 @@ export async function processWebhook(raw: unknown, attemptsMade: number): Promis
   let missingStatus = false;
 
   for (const entry of payload.entry ?? []) {
+    const entryWabaId = typeof entry.id === "string" ? entry.id : undefined;
     for (const change of entry.changes ?? []) {
       if (change.field !== "messages") {
         logger.info("Ignoring WhatsApp webhook field (only messages are ingested)");
         continue;
       }
       const v = change.value;
-      const phoneNumberId = v.metadata?.phone_number_id;
-      if (config.WA_PHONE_NUMBER_ID && phoneNumberId && phoneNumberId !== config.WA_PHONE_NUMBER_ID) {
-        logger.warn(
-          "Skipping webhook for a different WhatsApp phone_number_id than WA_PHONE_NUMBER_ID",
-        );
-        continue;
-      }
+      const resolvedPhoneId = await resolveInboundLine(v.metadata?.phone_number_id, entryWabaId);
+      if (!resolvedPhoneId) continue;
+
       const names = new Map((v.contacts ?? []).map((c) => [c.wa_id, c.profile?.name]));
-      for (const m of v.messages ?? []) await handleInbound(m, names.get(m.from));
+      for (const m of v.messages ?? []) await handleInbound(m, names.get(m.from), resolvedPhoneId);
       for (const s of v.statuses ?? []) {
-        if (!(await handleStatus(s))) missingStatus = true;
+        if (!(await handleStatus(s, resolvedPhoneId))) missingStatus = true;
       }
     }
   }
@@ -455,11 +499,11 @@ export async function processInboundMedia(messageId: string, waMediaId: string):
   }
   const message = await prisma.message.findUnique({
     where: { id: messageId },
-    include: { conversation: { select: { contactId: true } } },
+    include: { conversation: { select: { contactId: true, waPhoneNumberId: true } } },
   });
   if (!message || message.mediaKey) return;
 
-  const { buffer, mime } = await downloadMedia(waMediaId);
+  const { buffer, mime } = await downloadMedia(waMediaId, message.conversation.waPhoneNumberId);
   const ext = mime.split("/")[1]?.split(";")[0] ?? "bin";
   const filename = message.mediaFilename ?? `${message.type.toLowerCase()}.${ext}`;
   const key = buildMediaKey("inbound", filename);
@@ -469,5 +513,9 @@ export async function processInboundMedia(messageId: string, waMediaId: string):
     where: { id: messageId },
     data: { mediaKey: key, mediaMime: mime, mediaSize: buffer.length, mediaFilename: filename },
   });
-  emitTo(await roomsForContact(message.conversation.contactId), "message:update", serializeMessage(updated));
+  emitTo(
+    await roomsForContact(message.conversation.contactId, message.conversation.waPhoneNumberId),
+    "message:update",
+    serializeMessage(updated),
+  );
 }

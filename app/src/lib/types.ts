@@ -11,17 +11,55 @@ export interface User {
 export interface WaPhoneLine {
   id: string;
   phoneNumberId: string;
+  wabaId?: string | null;
   displayPhone: string;
   label: string | null;
+  department?: string | null;
+  status?: string;
   isActive: boolean;
+  disabledAt?: string | null;
+  inboxUnread?: number;
+  groupsUnread?: number;
+  unreadCount?: number;
+  assignedUsers?: { id: string; name: string; email: string; role: Role; isActive: boolean }[];
+}
+
+export interface Department {
+  id: string;
+  name: string;
+  kind: "DEPARTMENT" | "PROJECT" | string;
+  memberCount?: number;
+  groupCount?: number;
+  createdAt?: string;
+}
+
+export interface PackageLimits {
+  name: string;
+  maxUsers: number;
+  usedSeats?: number;
+  remainingSeats?: number;
+  maxActiveWaLines: number;
+  activeWaLines?: number;
+}
+
+export interface TeamSummary {
+  totalSeats: number;
+  owners: number;
+  admins: number;
+  staff: number;
+  active: number;
+  disabled: number;
 }
 
 export interface TeamUser extends User {
   isActive: boolean;
+  offboardedAt?: string | null;
   createdAt: string;
   lastLoginAt: string | null;
   _count: { groups: number };
   waLines: WaPhoneLine[];
+  departments?: { id: string; name: string; kind: string }[];
+  assignedGroups?: { id: string; name: string; waPhoneNumberId?: string | null }[];
 }
 
 export type MessageType =
@@ -63,6 +101,7 @@ export interface Message {
 
 export interface Conversation {
   id: string;
+  waPhoneNumberId?: string;
   contact: { id: string; phone: string; name: string | null; optedOut: boolean };
   lastMessageAt: string | null;
   lastInboundAt: string | null;
@@ -87,6 +126,8 @@ export interface SavedContact {
 export interface GroupFolder {
   id: string;
   name: string;
+  waPhoneNumberId?: string | null;
+  createdBy?: { id: string; name: string } | null;
   groupCount: number;
   createdAt: string;
   updatedAt: string;
@@ -96,9 +137,13 @@ export interface Group {
   id: string;
   name: string;
   description: string | null;
+  waPhoneNumberId?: string | null;
   folderId?: string | null;
   folder?: { id: string; name: string } | null;
+  departmentId?: string | null;
+  department?: { id: string; name: string; kind: string } | null;
   createdBy: { id: string; name: string } | null;
+  assignedUsers?: { id: string; name: string; role: Role }[];
   memberCount: number;
   archivedAt?: string | null;
   /** Sum of unread inbound messages across members in this group. */
@@ -122,6 +167,7 @@ export interface GroupMember {
 export interface Broadcast {
   id: string;
   groupId: string;
+  waPhoneNumberId?: string | null;
   type: MessageType;
   body: string | null;
   templateName: string | null;

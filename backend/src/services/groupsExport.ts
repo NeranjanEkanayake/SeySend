@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { prisma } from "../lib/prisma.js";
-import { groupScope } from "../lib/access.js";
+import { allowedWaPhoneNumberIds, groupScope } from "../lib/access.js";
 import type { AuthUser } from "../auth/middleware.js";
 
 /** Prevent Excel from treating values as formulas while keeping +E.164 phone numbers readable. */
@@ -37,7 +37,8 @@ const BRAND = {
 };
 
 async function loadGroups(user?: AuthUser): Promise<ExportGroup[]> {
-  const where = user ? { ...groupScope(user) } : {};
+  const phoneIds = user ? await allowedWaPhoneNumberIds(user) : undefined;
+  const where = user ? { ...groupScope(user, phoneIds) } : {};
   const groups = await prisma.group.findMany({
     where,
     orderBy: [{ archivedAt: "asc" }, { name: "asc" }],

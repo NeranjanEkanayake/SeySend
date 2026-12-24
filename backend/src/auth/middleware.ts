@@ -24,10 +24,10 @@ export async function userFromAccessToken(token: string): Promise<AuthUser> {
   }
   const user = await prisma.user.findUnique({
     where: { id: claims.sub },
-    select: { id: true, email: true, name: true, role: true, isActive: true },
+    select: { id: true, email: true, name: true, role: true, isActive: true, offboardedAt: true },
   });
-  if (!user || !user.isActive) throw unauthorized("Account disabled");
-  const { isActive: _ignored, ...authUser } = user;
+  if (!user || !user.isActive || user.offboardedAt) throw unauthorized("Account disabled");
+  const { isActive: _ignored, offboardedAt: _offboarded, ...authUser } = user;
   return authUser;
 }
 

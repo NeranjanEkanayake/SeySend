@@ -58,7 +58,7 @@ export async function rotateSession(refreshToken: string, userAgent?: string, ip
     });
     throw unauthorized("Session reuse detected");
   }
-  if (session.expiresAt < new Date() || !session.user.isActive) {
+  if (session.expiresAt < new Date() || !session.user.isActive || session.user.offboardedAt) {
     throw unauthorized("Session expired");
   }
 

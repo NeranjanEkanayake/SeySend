@@ -43,6 +43,7 @@ export function serializeConversation(
     : null;
   return {
     id: c.id,
+    waPhoneNumberId: c.waPhoneNumberId,
     contact: {
       id: c.contact.id,
       phone: c.contact.phone,
@@ -62,6 +63,7 @@ export function serializeBroadcast(b: Broadcast & { createdBy?: Pick<User, "id" 
   return {
     id: b.id,
     groupId: b.groupId,
+    waPhoneNumberId: b.waPhoneNumberId ?? null,
     type: b.type,
     body: b.body,
     templateName: b.templateName,

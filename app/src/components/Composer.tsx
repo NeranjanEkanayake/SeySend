@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, Platform, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -15,6 +15,9 @@ import { formatBytes } from "@/lib/format";
 import { Banner, colors, IconButton, notify } from "./ui";
 import { TemplatePicker } from "./TemplatePicker";
 
+/** Per-conversation+line draft store so switching chats or numbers never leaks drafts. */
+const draftStore = new Map<string, string>();
+
 /**
  * Message input used for both 1:1 chats and group broadcasts.
  * `freeFormAllowed = false` means only templates can be sent (24h window closed).
@@ -25,6 +28,7 @@ export function Composer({
   placeholder = "Type a message",
   disabledReason,
   windowNotice,
+  draftKey,
 }: {
   onSend: (payload: ComposePayload) => Promise<void>;
   freeFormAllowed?: boolean;
@@ -32,9 +36,21 @@ export function Composer({
   disabledReason?: string;
   /** Shown when WhatsApp will only deliver an approved template (24h window closed). */
   windowNotice?: string;
+  /** Unique key (e.g. conversationId + phoneNumberId) to isolate unsent drafts. */
+  draftKey?: string;
 }) {
   const insets = useSafeAreaInsets();
-  const [text, setText] = useState("");
+  const [text, setTextState] = useState(() => (draftKey ? draftStore.get(draftKey) ?? "" : ""));
+  const setText = (next: string) => {
+    setTextState(next);
+    if (draftKey) {
+      if (next) draftStore.set(draftKey, next);
+      else draftStore.delete(draftKey);
+    }
+  };
+  useEffect(() => {
+    if (draftKey) setTextState(draftStore.get(draftKey) ?? "");
+  }, [draftKey]);
   const [attachment, setAttachment] = useState<UploadResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);

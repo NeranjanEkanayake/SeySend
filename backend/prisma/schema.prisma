@@ -51,53 +51,93 @@ enum BroadcastStatus {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
+  id           String    @id @default(cuid())
+  email        String    @unique
   name         String
   passwordHash String
-  role         Role     @default(STAFF)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  role         Role      @default(STAFF)
+  isActive     Boolean   @default(true)
+  offboardedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
   lastLoginAt  DateTime?
 
   sessions         Session[]
-  groups           Group[]       @relation("GroupCreator")
-  groupFolders     GroupFolder[] @relation("GroupFolderCreator")
-  messages         Message[]     @relation("MessageSender")
+  groups           Group[]          @relation("GroupCreator")
+  groupFolders     GroupFolder[]    @relation("GroupFolderCreator")
+  groupAccess      GroupAccess[]
+  messages         Message[]        @relation("MessageSender")
   broadcasts       Broadcast[]
   addedMembers     GroupMember[]
-  contactsCreated  Contact[]     @relation("ContactCreator")
+  contactsCreated  Contact[]        @relation("ContactCreator")
   auditLogs        AuditLog[]
   waAccess         UserWaAccess[]
+  departments      UserDepartment[]
+
+  @@index([offboardedAt])
 }
 
-/// User-created folder for organizing groups in the Groups list.
+/// Organization-defined department or project for organizing staff, groups, and lines.
+model Department {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  /// "DEPARTMENT" or "PROJECT"
+  kind      String   @default("DEPARTMENT")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users  UserDepartment[]
+  groups Group[]
+}
+
+model UserDepartment {
+  userId       String
+  departmentId String
+  createdAt    DateTime @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@id([userId, departmentId])
+  @@index([departmentId])
+}
+
+/// User-created Community (internal DB table GroupFolder) for organizing groups.
 model GroupFolder {
-  id          String   @id @default(cuid())
-  name        String
-  createdById String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id              String   @id @default(cuid())
+  name            String
+  createdById     String
+  waPhoneNumberId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   createdBy User    @relation("GroupFolderCreator", fields: [createdById], references: [id])
   groups    Group[]
 
   @@index([createdById])
+  @@index([waPhoneNumberId])
 }
 
 /// A Meta WhatsApp Cloud API phone number (business line) this company uses.
-/// Staff are assigned which lines they may use for groups/contacts/chats.
+/// Staff and Admins are assigned which lines they may use for groups/contacts/chats.
 model WaPhoneLine {
-  id            String   @id @default(cuid())
+  id            String    @id @default(cuid())
   /// Meta phone_number_id (matches Conversation.waPhoneNumberId).
-  phoneNumberId String   @unique
+  phoneNumberId String    @unique
+  /// Associated Meta WhatsApp Business Account ID (multiple lines may share one WABA).
+  wabaId        String?
   /// Human-readable number, e.g. +94771234567.
   displayPhone  String
   label         String?
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  department    String?
+  /// Connection/availability status: CONNECTED | DISCONNECTED | PENDING
+  status        String    @default("CONNECTED")
+  /// Optional server-side credential key suffix for multi-WABA setups (never exposed to clients).
+  credentialKey String?
+  isActive      Boolean   @default(true)
+  disabledAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   users UserWaAccess[]
 }
@@ -150,23 +190,42 @@ model Contact {
 }
 
 model Group {
-  id          String    @id @default(cuid())
-  name        String
-  description String?
-  createdById String
-  folderId    String?
-  archivedAt  DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id              String    @id @default(cuid())
+  name            String
+  description     String?
+  createdById     String
+  folderId        String?
+  waPhoneNumberId String?
+  departmentId    String?
+  archivedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   createdBy  User          @relation("GroupCreator", fields: [createdById], references: [id])
   folder     GroupFolder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  department Department?   @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   members    GroupMember[]
+  access     GroupAccess[]
   broadcasts Broadcast[]
   messages   Message[]
 
   @@index([createdById])
   @@index([folderId])
+  @@index([waPhoneNumberId])
+  @@index([departmentId])
+}
+
+/// Explicit employee assignment to a specific group (in addition to creator).
+model GroupAccess {
+  groupId   String
+  userId    String
+  createdAt DateTime @default(now())
+
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, userId])
+  @@index([userId])
 }
 
 model GroupMember {
@@ -243,6 +302,8 @@ model Broadcast {
   id               String          @id @default(cuid())
   groupId          String
   createdById      String
+  /// Persisted authorized Meta phone_number_id used to send this broadcast.
+  waPhoneNumberId  String?
   type             MessageType
   body             String?
   mediaKey         String?
@@ -266,6 +327,7 @@ model Broadcast {
   messages  Message[]
 
   @@index([groupId, createdAt])
+  @@index([waPhoneNumberId])
 }
 
 model AuditLog {

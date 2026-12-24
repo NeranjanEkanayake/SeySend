@@ -1,10 +1,20 @@
 import { Router } from "express";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { audit } from "../lib/audit.js";
 import { normalizePhone, phoneSearchNeedles } from "../lib/phone.js";
 import { badRequest, forbidden, notFound } from "../lib/errors.js";
-import { contactScope, getAccessibleGroup, groupScope, groupScopeForStaffId } from "../lib/access.js";
+import {
+  allowedWaPhoneNumberIds,
+  contactScope,
+  getAccessibleGroup,
+  groupScope,
+  groupScopeForStaffId,
+  primaryPhoneNumberId,
+  resolveQueryPhoneIds,
+  resolveRequiredPhoneId,
+} from "../lib/access.js";
 import { serializeBroadcast, serializeConversation } from "../lib/serialize.js";
 import { currentUser, isManager, isOwner, requireAuth } from "../auth/middleware.js";
 import { createBroadcast, getBroadcastAudiencePreview } from "../services/broadcasts.js";
@@ -19,47 +29,77 @@ groupsRouter.use(requireAuth);
 const groupInput = z.object({
   name: z.string().trim().min(1).max(120),
   description: z.string().trim().max(500).optional(),
-  /** Move into a folder, or `null` to leave any folder. */
+  /** Move into a Community (internal GroupFolder), or `null` to leave any Community. */
   folderId: z.string().nullable().optional(),
+  waPhoneNumberId: z.string().trim().optional(),
+  departmentId: z.string().nullable().optional(),
+  assignedUserIds: z.array(z.string().min(1)).max(100).optional(),
 });
 
 const folderInput = z.object({
   name: z.string().trim().min(1).max(120),
+  waPhoneNumberId: z.string().trim().optional(),
 });
 
-function folderScope(user: ReturnType<typeof currentUser>, staffId?: string) {
-  if (staffId) return { createdById: staffId };
-  return isManager(user) ? {} : { createdById: user.id };
+function folderLineFilter(phoneIds: string[] | null): Prisma.GroupFolderWhereInput {
+  if (phoneIds === null) return {};
+  if (phoneIds.length === 0) return { id: "__none__" };
+  const includesPrimary = phoneIds.includes(primaryPhoneNumberId());
+  return {
+    OR: [
+      { waPhoneNumberId: { in: phoneIds } },
+      ...(includesPrimary ? [{ waPhoneNumberId: null }] : []),
+    ],
+  };
+}
+
+function folderScope(
+  user: ReturnType<typeof currentUser>,
+  phoneIds: string[] | null,
+  staffId?: string,
+): Prisma.GroupFolderWhereInput {
+  const lineWhere = folderLineFilter(phoneIds);
+  if (staffId) return { AND: [{ createdById: staffId }, lineWhere] };
+  if (isOwner(user) || user.role === "ADMIN") return lineWhere;
+  return { AND: [{ createdById: user.id }, lineWhere] };
 }
 
 async function getAccessibleFolder(user: ReturnType<typeof currentUser>, folderId: string) {
+  const phoneIds = await allowedWaPhoneNumberIds(user);
   const folder = await prisma.groupFolder.findFirst({
-    where: { id: folderId, ...folderScope(user) },
+    where: { id: folderId, ...folderScope(user, phoneIds) },
   });
-  if (!folder) throw notFound("Folder not found");
+  if (!folder) throw notFound("Community not found");
   return folder;
 }
 
-/* ---------- Folders (must be registered before /:id) ---------- */
+/* ---------- Communities (internal GroupFolder; must be registered before /:id) ---------- */
 
 groupsRouter.get("/folders", async (req, res) => {
   const user = currentUser(req);
-  const { staffId } = z
-    .object({ staffId: z.string().optional() })
+  const { staffId, phoneNumberId } = z
+    .object({ staffId: z.string().optional(), phoneNumberId: z.string().trim().optional() })
     .parse(req.query);
-  if (staffId && !isOwner(user)) throw forbidden("Only the owner can oversee staff folders");
+  if (staffId && !isOwner(user)) throw forbidden("Only the owner can oversee staff communities");
   if (staffId) {
     const staff = await prisma.user.findFirst({
-      where: { id: staffId, role: "STAFF", isActive: true },
+      where: { id: staffId, role: "STAFF", isActive: true, offboardedAt: null },
       select: { id: true },
     });
     if (!staff) throw notFound("Staff member not found");
   }
 
+  const phoneIds = await resolveQueryPhoneIds(user, phoneNumberId || undefined);
+  if (phoneIds !== null && phoneIds.length === 0) {
+    res.json({ folders: [] });
+    return;
+  }
+
   const folders = await prisma.groupFolder.findMany({
-    where: folderScope(user, staffId),
+    where: folderScope(user, phoneIds, staffId),
     orderBy: { name: "asc" },
     include: {
+      createdBy: { select: { id: true, name: true } },
       _count: { select: { groups: { where: { archivedAt: null } } } },
     },
   });
@@ -67,6 +107,8 @@ groupsRouter.get("/folders", async (req, res) => {
     folders: folders.map((f) => ({
       id: f.id,
       name: f.name,
+      waPhoneNumberId: f.waPhoneNumberId,
+      createdBy: f.createdBy,
       groupCount: f._count.groups,
       createdAt: f.createdAt,
       updatedAt: f.updatedAt,
@@ -77,11 +119,24 @@ groupsRouter.get("/folders", async (req, res) => {
 groupsRouter.post("/folders", async (req, res) => {
   const user = currentUser(req);
   const input = folderInput.parse(req.body);
+  const targetPhoneId = await resolveRequiredPhoneId(user, input.waPhoneNumberId);
   const folder = await prisma.groupFolder.create({
-    data: { name: input.name, createdById: user.id },
+    data: { name: input.name, createdById: user.id, waPhoneNumberId: targetPhoneId },
   });
-  await audit(req, "group_folder.created", { type: "group_folder", id: folder.id }, { name: folder.name });
-  res.status(201).json({ folder: { id: folder.id, name: folder.name, groupCount: 0, createdAt: folder.createdAt, updatedAt: folder.updatedAt } });
+  await audit(req, "group_folder.created", { type: "group_folder", id: folder.id }, {
+    name: folder.name,
+    waPhoneNumberId: targetPhoneId,
+  });
+  res.status(201).json({
+    folder: {
+      id: folder.id,
+      name: folder.name,
+      waPhoneNumberId: folder.waPhoneNumberId,
+      groupCount: 0,
+      createdAt: folder.createdAt,
+      updatedAt: folder.updatedAt,
+    },
+  });
 });
 
 groupsRouter.patch("/folders/:folderId", async (req, res) => {
@@ -130,28 +185,35 @@ groupsRouter.post("/export/email", async (req, res) => {
 
 groupsRouter.get("/", async (req, res) => {
   const user = currentUser(req);
-  const { search, staffId, archived } = z
+  const { search, staffId, archived, phoneNumberId } = z
     .object({
       search: z.string().optional(),
-      /** Managers only: groups created by a staff member. */
+      /** Owners only: groups created by or assigned to a staff member. */
       staffId: z.string().optional(),
       /** "1" = archived groups only. Omit for the active list. */
       archived: z.enum(["0", "1"]).optional(),
+      phoneNumberId: z.string().trim().optional(),
     })
     .parse(req.query);
 
   if (staffId && !isOwner(user)) throw forbidden("Only the owner can oversee staff groups");
   if (staffId) {
     const staff = await prisma.user.findFirst({
-      where: { id: staffId, role: "STAFF", isActive: true },
+      where: { id: staffId, role: "STAFF", isActive: true, offboardedAt: null },
       select: { id: true },
     });
     if (!staff) throw notFound("Staff member not found");
   }
 
+  const phoneIds = await resolveQueryPhoneIds(user, phoneNumberId || undefined);
+  if (phoneIds !== null && phoneIds.length === 0) {
+    res.json({ groups: [] });
+    return;
+  }
+
   const groups = await prisma.group.findMany({
     where: {
-      ...(staffId ? groupScopeForStaffId(staffId) : groupScope(user)),
+      ...(staffId ? groupScopeForStaffId(staffId, phoneIds) : groupScope(user, phoneIds)),
       archivedAt: archived === "1" ? { not: null } : null,
       ...(search ? { name: { contains: search, mode: "insensitive" } } : {}),
     },
@@ -159,20 +221,28 @@ groupsRouter.get("/", async (req, res) => {
     include: {
       createdBy: { select: { id: true, name: true } },
       folder: { select: { id: true, name: true } },
+      department: { select: { id: true, name: true, kind: true } },
+      access: {
+        where: { user: { offboardedAt: null } },
+        select: { user: { select: { id: true, name: true, role: true } } },
+      },
       _count: { select: { members: { where: { archivedAt: null } } } },
     },
   });
 
   const groupIds = groups.map((g) => g.id);
+  const groupLineMap = new Map(groups.map((g) => [g.id, g.waPhoneNumberId ?? activePhoneNumberId()]));
   const unreadByGroup = new Map<string, { unreadCount: number; unreadMembers: number }>();
   if (groupIds.length) {
+    const targetLines = [...new Set(groupLineMap.values())];
     const unreadConversations = await prisma.conversation.findMany({
       where: {
-        waPhoneNumberId: activePhoneNumberId(),
+        waPhoneNumberId: { in: targetLines },
         unreadCount: { gt: 0 },
         contact: { memberships: { some: { groupId: { in: groupIds }, archivedAt: null } } },
       },
       select: {
+        waPhoneNumberId: true,
         unreadCount: true,
         contact: {
           select: {
@@ -186,6 +256,7 @@ groupsRouter.get("/", async (req, res) => {
     });
     for (const c of unreadConversations) {
       for (const m of c.contact.memberships) {
+        if (groupLineMap.get(m.groupId) !== c.waPhoneNumberId) continue;
         const prev = unreadByGroup.get(m.groupId) ?? { unreadCount: 0, unreadMembers: 0 };
         prev.unreadCount += c.unreadCount;
         prev.unreadMembers += 1;
@@ -201,9 +272,13 @@ groupsRouter.get("/", async (req, res) => {
         id: g.id,
         name: g.name,
         description: g.description,
+        waPhoneNumberId: g.waPhoneNumberId,
         folderId: g.folderId,
         folder: g.folder,
+        departmentId: g.departmentId,
+        department: g.department,
         createdBy: g.createdBy,
+        assignedUsers: g.access.map((a) => a.user),
         memberCount: g._count.members,
         archivedAt: g.archivedAt,
         unreadCount: unread?.unreadCount ?? 0,
@@ -217,37 +292,103 @@ groupsRouter.get("/", async (req, res) => {
 
 groupsRouter.post("/", async (req, res) => {
   const user = currentUser(req);
-  const { folderId, ...input } = groupInput.parse(req.body);
-  if (folderId) await getAccessibleFolder(user, folderId);
+  const { folderId, waPhoneNumberId, departmentId, assignedUserIds, ...input } = groupInput.parse(req.body);
+  const targetPhoneId = await resolveRequiredPhoneId(user, waPhoneNumberId);
+  if (folderId) {
+    const folder = await getAccessibleFolder(user, folderId);
+    if (folder.waPhoneNumberId && folder.waPhoneNumberId !== targetPhoneId) {
+      throw badRequest("Selected Community belongs to a different WhatsApp business number");
+    }
+  }
   const group = await prisma.group.create({
-    data: { ...input, createdById: user.id, folderId: folderId ?? null },
+    data: {
+      ...input,
+      createdById: user.id,
+      folderId: folderId ?? null,
+      waPhoneNumberId: targetPhoneId,
+      departmentId: departmentId ?? null,
+      ...(assignedUserIds?.length && isManager(user)
+        ? {
+            access: {
+              createMany: {
+                data: [...new Set(assignedUserIds)].map((userId) => ({ userId })),
+                skipDuplicates: true,
+              },
+            },
+          }
+        : {}),
+    },
   });
-  await audit(req, "group.created", { type: "group", id: group.id }, { name: group.name, folderId });
+  await audit(req, "group.created", { type: "group", id: group.id }, {
+    name: group.name,
+    folderId,
+    waPhoneNumberId: targetPhoneId,
+  });
   res.status(201).json({ group });
 });
 
 groupsRouter.get("/:id", async (req, res) => {
   const group = await getAccessibleGroup(currentUser(req), req.params.id);
-  const [memberCount, createdBy] = await Promise.all([
+  const [memberCount, createdBy, department, access] = await Promise.all([
     prisma.groupMember.count({ where: { groupId: group.id, archivedAt: null } }),
     prisma.user.findUnique({ where: { id: group.createdById }, select: { id: true, name: true } }),
+    group.departmentId
+      ? prisma.department.findUnique({ where: { id: group.departmentId }, select: { id: true, name: true, kind: true } })
+      : Promise.resolve(null),
+    prisma.groupAccess.findMany({
+      where: { groupId: group.id, user: { offboardedAt: null } },
+      select: { user: { select: { id: true, name: true, role: true } } },
+    }),
   ]);
-  res.json({ group: { ...group, memberCount, createdBy } });
+  res.json({
+    group: {
+      ...group,
+      memberCount,
+      createdBy,
+      department,
+      assignedUsers: access.map((a) => a.user),
+    },
+  });
 });
 
 groupsRouter.patch("/:id", async (req, res) => {
   const user = currentUser(req);
   const group = await getAccessibleGroup(user, req.params.id);
   const input = groupInput.partial().parse(req.body);
-  if (input.folderId != null) await getAccessibleFolder(user, input.folderId);
-  const updated = await prisma.group.update({
-    where: { id: group.id },
-    data: {
-      ...(input.name !== undefined ? { name: input.name } : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.folderId !== undefined ? { folderId: input.folderId } : {}),
-    },
-    include: { folder: { select: { id: true, name: true } } },
+  if (input.waPhoneNumberId !== undefined && input.waPhoneNumberId !== group.waPhoneNumberId) {
+    throw badRequest("Moving a group between different WhatsApp numbers requires a dedicated migration");
+  }
+  if (input.folderId != null) {
+    const folder = await getAccessibleFolder(user, input.folderId);
+    if (folder.waPhoneNumberId && group.waPhoneNumberId && folder.waPhoneNumberId !== group.waPhoneNumberId) {
+      throw badRequest("Cannot move a group into a Community belonging to a different WhatsApp number");
+    }
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    if (input.assignedUserIds !== undefined) {
+      if (!isManager(user)) throw forbidden("Only owners and admins can manage group member assignments");
+      await tx.groupAccess.deleteMany({ where: { groupId: group.id } });
+      const unique = [...new Set(input.assignedUserIds)];
+      if (unique.length) {
+        await tx.groupAccess.createMany({
+          data: unique.map((userId) => ({ groupId: group.id, userId })),
+          skipDuplicates: true,
+        });
+      }
+    }
+    return tx.group.update({
+      where: { id: group.id },
+      data: {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.folderId !== undefined ? { folderId: input.folderId } : {}),
+        ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
+      },
+      include: {
+        folder: { select: { id: true, name: true } },
+        department: { select: { id: true, name: true, kind: true } },
+      },
+    });
   });
   await audit(req, "group.updated", { type: "group", id: group.id }, input);
   res.json({ group: updated });
@@ -318,7 +459,7 @@ groupsRouter.get("/:id/members", async (req, res) => {
     },
   });
 
-  const phoneId = activePhoneNumberId();
+  const phoneId = group.waPhoneNumberId ?? activePhoneNumberId();
   const contactIds = members.map((m) => m.contactId);
   const conversations =
     contactIds.length === 0
@@ -367,8 +508,9 @@ groupsRouter.post("/:id/members", async (req, res) => {
   const valid = new Map<string, string | undefined>();
 
   if (body.contactIds?.length) {
+    const allowed = await allowedWaPhoneNumberIds(user);
     const existing = await prisma.contact.findMany({
-      where: { id: { in: body.contactIds }, ...contactScope(user) },
+      where: { id: { in: body.contactIds }, ...contactScope(user, allowed) },
       select: { phone: true, name: true },
     });
     for (const c of existing) valid.set(c.phone, c.name ?? undefined);
@@ -533,7 +675,7 @@ groupsRouter.get("/:id/conversations", async (req, res) => {
       : { groupId: group.id, archivedAt: null };
   const conversations = await prisma.conversation.findMany({
     where: {
-      waPhoneNumberId: activePhoneNumberId(),
+      waPhoneNumberId: group.waPhoneNumberId ?? activePhoneNumberId(),
       contact: { memberships: { some: membershipFilter } },
       lastMessageAt: { not: null },
       ...(unreadOnly ? { unreadCount: { gt: 0 } } : {}),
@@ -573,10 +715,12 @@ groupsRouter.post("/:id/broadcasts", async (req, res) => {
   const user = currentUser(req);
   const group = await getAccessibleGroup(user, req.params.id);
   const audience = z.enum(["all", "outside_window"]).optional().parse(req.body?.audience);
+  const waPhoneNumberId = z.string().trim().optional().parse(req.body?.waPhoneNumberId);
   const input = toComposeInput(user.id, req.body);
-  const broadcast = await createBroadcast(user, group.id, input, { audience });
+  const broadcast = await createBroadcast(user, group.id, input, { audience, waPhoneNumberId });
   await audit(req, "broadcast.created", { type: "broadcast", id: broadcast.id }, {
     groupId: group.id,
+    waPhoneNumberId: broadcast.waPhoneNumberId,
     kind: input.kind,
     audience: audience ?? "all",
     recipients: broadcast.totalRecipients,

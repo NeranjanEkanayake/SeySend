@@ -96,11 +96,254 @@ function hasGitObject(spec) {
 const hasLegacyCommit = hasGitObject("68b0710^{commit}");
 const oldFile = (path) => command("git", ["show", "68b0710:backend/" + path]);
 function derivePreTemplateSchema() {
-  const full = readFileSync("prisma/schema.prisma", "utf8");
-  const marker = "/// Only templates authored here.";
-  const idx = full.indexOf(marker);
-  assert(idx > 0, "Expected ManagedTemplate marker in prisma/schema.prisma");
-  return full.slice(0, idx).trimEnd() + "\n";
+  // Exact pre-template-management (5 historical migrations) schema for backward-compatibility checks.
+  return `generator client {
+  provider = "prisma-client-js"
+  output = "./prior-client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  STAFF
+}
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+enum MessageType {
+  TEXT
+  IMAGE
+  AUDIO
+  VIDEO
+  DOCUMENT
+  STICKER
+  LOCATION
+  TEMPLATE
+  UNSUPPORTED
+}
+enum MessageStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED
+  RECEIVED
+}
+enum BroadcastStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         Role      @default(STAFF)
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  lastLoginAt  DateTime?
+  sessions         Session[]
+  groups           Group[]       @relation("GroupCreator")
+  groupFolders     GroupFolder[] @relation("GroupFolderCreator")
+  messages         Message[]     @relation("MessageSender")
+  broadcasts       Broadcast[]
+  addedMembers     GroupMember[]
+  contactsCreated  Contact[]     @relation("ContactCreator")
+  auditLogs        AuditLog[]
+  waAccess         UserWaAccess[]
+}
+
+model GroupFolder {
+  id          String   @id @default(cuid())
+  name        String
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdBy User    @relation("GroupFolderCreator", fields: [createdById], references: [id])
+  groups    Group[]
+  @@index([createdById])
+}
+
+model WaPhoneLine {
+  id            String   @id @default(cuid())
+  phoneNumberId String   @unique
+  displayPhone  String
+  label         String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  users UserWaAccess[]
+}
+
+model UserWaAccess {
+  userId        String
+  waPhoneLineId String
+  createdAt     DateTime @default(now())
+  user User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  line WaPhoneLine @relation(fields: [waPhoneLineId], references: [id], onDelete: Cascade)
+  @@id([userId, waPhoneLineId])
+  @@index([waPhoneLineId])
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  refreshTokenHash String    @unique
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  userAgent        String?
+  ip               String?
+  createdAt        DateTime  @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+}
+
+model Contact {
+  id            String    @id @default(cuid())
+  phone         String    @unique
+  name          String?
+  waProfileName String?
+  createdById   String?
+  optedOutAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  createdBy     User?          @relation("ContactCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  memberships   GroupMember[]
+  conversations Conversation[]
+  @@index([createdById])
+  @@index([name])
+}
+
+model Group {
+  id          String    @id @default(cuid())
+  name        String
+  description String?
+  createdById String
+  folderId    String?
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdBy  User          @relation("GroupCreator", fields: [createdById], references: [id])
+  folder     GroupFolder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  members    GroupMember[]
+  broadcasts Broadcast[]
+  messages   Message[]
+  @@index([createdById])
+  @@index([folderId])
+}
+
+model GroupMember {
+  groupId    String
+  contactId  String
+  addedById  String?
+  addedAt    DateTime  @default(now())
+  archivedAt DateTime?
+  group   Group   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  addedBy User?   @relation(fields: [addedById], references: [id], onDelete: SetNull)
+  @@id([groupId, contactId])
+  @@index([contactId])
+  @@index([groupId, archivedAt])
+}
+
+model Conversation {
+  id              String    @id @default(cuid())
+  contactId       String
+  waPhoneNumberId String
+  lastMessageAt   DateTime?
+  lastInboundAt   DateTime?
+  unreadCount     Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  contact  Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  messages Message[]
+  @@unique([contactId, waPhoneNumberId])
+  @@index([lastMessageAt])
+}
+
+model Message {
+  id               String           @id @default(cuid())
+  conversationId   String
+  direction        MessageDirection
+  type             MessageType
+  body             String?
+  mediaKey         String?
+  mediaMime        String?
+  mediaFilename    String?
+  mediaSize        Int?
+  waMediaId        String?
+  templateName     String?
+  templateLanguage String?
+  templateParams   Json?
+  waMessageId      String?          @unique
+  status           MessageStatus
+  errorCode        String?
+  errorMessage     String?
+  sentById         String?
+  broadcastId      String?
+  groupId          String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sentBy       User?        @relation("MessageSender", fields: [sentById], references: [id], onDelete: SetNull)
+  broadcast    Broadcast?   @relation(fields: [broadcastId], references: [id], onDelete: SetNull)
+  group        Group?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  @@index([conversationId, createdAt])
+  @@index([broadcastId])
+}
+
+model Broadcast {
+  id               String          @id @default(cuid())
+  groupId          String
+  createdById      String
+  type             MessageType
+  body             String?
+  mediaKey         String?
+  mediaMime        String?
+  mediaFilename    String?
+  mediaSize        Int?
+  waMediaId        String?
+  templateName     String?
+  templateLanguage String?
+  templateParams   Json?
+  status           BroadcastStatus @default(QUEUED)
+  totalRecipients  Int             @default(0)
+  sentCount        Int             @default(0)
+  failedCount      Int             @default(0)
+  skippedCount     Int             @default(0)
+  createdAt        DateTime        @default(now())
+  completedAt      DateTime?
+  group     Group     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  createdBy User      @relation(fields: [createdById], references: [id])
+  messages  Message[]
+  @@index([groupId, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  entityType String?
+  entityId   String?
+  meta       Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  @@index([createdAt])
+  @@index([userId])
+}
+`;
 }
 const snapshot = () => prisma.$transaction([prisma.message.findMany(), prisma.broadcast.findMany()]);
 export async function setup(legacy = true) {
@@ -112,15 +355,16 @@ export async function setup(legacy = true) {
   assert.equal(db.name, "seysend_synthetic");
   if (legacy) {
     mkdirSync("legacy", { recursive: true });
-    const baseSchema = hasLegacyCommit ? oldFile("prisma/schema.prisma") : derivePreTemplateSchema();
-    const schema = baseSchema.replace(
-      'provider = "prisma-client-js"',
-      'provider = "prisma-client-js"\n  output = "./prior-client"',
-    );
+    const schema = hasLegacyCommit
+      ? oldFile("prisma/schema.prisma").replace(
+          'provider = "prisma-client-js"',
+          'provider = "prisma-client-js"\n  output = "./prior-client"',
+        )
+      : derivePreTemplateSchema();
     writeFileSync("legacy/schema.prisma", schema);
     cpSync("prisma/migrations", "legacy/migrations", {
       recursive: true,
-      filter: (path) => !/20261222090000|20261222100000|20261222110000/.test(path),
+      filter: (path) => !/20261222090000|20261222100000|20261222110000|20261224090000/.test(path),
     });
     cli("migrate", "deploy", "--schema=legacy/schema.prisma");
     cli("generate", "--schema=legacy/schema.prisma");
@@ -153,55 +397,92 @@ export async function setup(legacy = true) {
       }
     }
   } else cli("migrate", "deploy", "--schema=prisma/schema.prisma");
-  for (const role of ["OWNER", "ADMIN", "STAFF"])
-    users[role] = await prisma.user.create({
+  const seedDb = legacy
+    ? new (await import(pathToFileURL(resolve("legacy/prior-client/index.js")).href)).PrismaClient()
+    : prisma;
+  let group, conversation, before;
+  try {
+    const primaryLine = await seedDb.waPhoneLine.upsert({
+      where: { phoneNumberId: process.env.WA_PHONE_NUMBER_ID },
+      create: {
+        phoneNumberId: process.env.WA_PHONE_NUMBER_ID,
+        displayPhone: "+15550100001",
+        label: "Primary Lab Line",
+        isActive: true,
+      },
+      update: { isActive: true },
+    });
+    for (const role of ["OWNER", "ADMIN", "STAFF"])
+      users[role] = await seedDb.user.create({
+        data: {
+          name: "Lab " + role,
+          role,
+          email: role.toLowerCase() + "@synthetic.test",
+          passwordHash: await bcrypt.hash(password, 10),
+        },
+      });
+    // Explicit line assignment for baseline lab ADMIN and STAFF users (strict Enterprise permissions).
+    for (const role of ["ADMIN", "STAFF"]) {
+      await seedDb.userWaAccess.create({
+        data: { userId: users[role].id, waPhoneLineId: primaryLine.id },
+      });
+    }
+    if (!legacy) return;
+    const createdById = users.OWNER.id;
+    group = await seedDb.group.create({ data: { name: "Historical", createdById } });
+    const contact = await seedDb.contact.create({ data: { phone: "15550101001", createdById } });
+    conversation = await seedDb.conversation.create({
       data: {
-        name: "Lab " + role,
-        role,
-        email: role.toLowerCase() + "@synthetic.test",
-        passwordHash: await bcrypt.hash(password, 10),
+        contactId: contact.id,
+        waPhoneNumberId: process.env.WA_PHONE_NUMBER_ID,
+        lastMessageAt: new Date(),
       },
     });
-  if (!legacy) return;
-  const createdById = users.OWNER.id;
-  const group = await prisma.group.create({ data: { name: "Historical", createdById } });
-  const contact = await prisma.contact.create({ data: { phone: "15550101001", createdById } });
-  const conversation = await prisma.conversation.create({
-    data: {
-      contactId: contact.id,
-      waPhoneNumberId: process.env.WA_PHONE_NUMBER_ID,
-      lastMessageAt: new Date(),
-    },
-  });
-  const fields = {
-    type: "TEMPLATE",
-    body: "[Template: history]",
-    templateName: "history",
-    templateLanguage: "ta",
-    templateParams: ["First", "Second"],
-    groupId: group.id,
-  };
-  const b = await prisma.broadcast.create({
-    data: { ...fields, createdById, status: "COMPLETED", totalRecipients: 1, sentCount: 1 },
-  });
-  await prisma.message.create({
-    data: {
-      ...fields,
-      conversationId: conversation.id,
-      broadcastId: b.id,
-      sentById: createdById,
-      direction: "OUTBOUND",
-      status: "READ",
-    },
-  });
-  const before = await snapshot();
-  const sql = ["20261222090000_template_management", "20261222100000_template_sync_hint", "20261222110000_template_content"]
+    const fields = {
+      type: "TEMPLATE",
+      body: "[Template: history]",
+      templateName: "history",
+      templateLanguage: "ta",
+      templateParams: ["First", "Second"],
+      groupId: group.id,
+    };
+    const b = await seedDb.broadcast.create({
+      data: { ...fields, createdById, status: "COMPLETED", totalRecipients: 1, sentCount: 1 },
+    });
+    await seedDb.message.create({
+      data: {
+        ...fields,
+        conversationId: conversation.id,
+        broadcastId: b.id,
+        sentById: createdById,
+        direction: "OUTBOUND",
+        status: "READ",
+      },
+    });
+    before = await seedDb.$transaction([seedDb.message.findMany(), seedDb.broadcast.findMany()]);
+  } finally {
+    if (legacy) await seedDb.$disconnect();
+  }
+  const sql = [
+    "20261222090000_template_management",
+    "20261222100000_template_sync_hint",
+    "20261222110000_template_content",
+    "20261224090000_enterprise_40_plus",
+  ]
     .map((dir) => readFileSync("prisma/migrations/" + dir + "/migration.sql", "utf8"))
     .join("\n");
   assert(!/\b(DROP|TRUNCATE|DELETE FROM|ALTER COLUMN|INSERT INTO)\b/i.test(sql));
   cli("migrate", "deploy", "--schema=prisma/schema.prisma");
-  assert.deepEqual(await snapshot(), before);
-  check("five previous migrations, three additive migrations, exact Message and Broadcast snapshots");
+  // Ignore the newly backfilled Broadcast.waPhoneNumberId column when comparing historical rows
+  const afterMig = await snapshot();
+  assert.deepEqual(afterMig[0], before[0]);
+  assert.deepEqual(
+    afterMig[1].map(({ waPhoneNumberId: _w, ...rest }) => rest),
+    before[1],
+  );
+  // Confirm safe deterministic backfill populated legacy broadcast's waPhoneNumberId from its messages
+  assert.equal(afterMig[1][0].waPhoneNumberId, process.env.WA_PHONE_NUMBER_ID);
+  check("five previous migrations, four additive migrations, exact Message and Broadcast snapshots + safe backfill");
   if (hasLegacyCommit) {
     const prior = spawn(
       process.execPath,
@@ -265,12 +546,17 @@ export async function setup(legacy = true) {
   }
   return async () => {
     const after = await snapshot();
-    for (const [i, rows] of before.entries())
-      for (const record of rows)
-        assert.deepEqual(
-          after[i].find((r) => r.id === record.id),
-          record,
-        );
+    for (const record of before[0])
+      assert.deepEqual(
+        after[0].find((r) => r.id === record.id),
+        record,
+      );
+    for (const record of before[1]) {
+      const found = after[1].find((r) => r.id === record.id);
+      assert(found);
+      const { waPhoneNumberId: _w, ...rest } = found;
+      assert.deepEqual(rest, record);
+    }
     check("original synthetic records still identical after all operations");
   };
 }

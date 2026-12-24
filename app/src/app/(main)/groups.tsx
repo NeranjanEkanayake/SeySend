@@ -7,9 +7,11 @@ import { useAuth } from "@/lib/auth";
 import { useRealtime } from "@/lib/realtime";
 import { useIsDesktop } from "@/lib/layout";
 import { useDesktopChat } from "@/lib/desktopChat";
+import { useWaLine } from "@/lib/waLineContext";
 import type { Conversation, Group, GroupFolder, SavedContact } from "@/lib/types";
 import { formatPhone, formatTime } from "@/lib/format";
 import { ChatEmptyState, ChatPane } from "@/components/ChatPane";
+import { NoLineAccessState, NumberSwitcher } from "@/components/NumberSwitcher";
 import { OverseeBanner } from "@/components/OverseeBanner";
 import { Broadcasts, GroupChats, Members } from "../group/[id]";
 import {
@@ -37,9 +39,10 @@ type ListRow =
   | { kind: "ungrouped-label" };
 
 export default function GroupsScreen() {
-  const { isManager } = useAuth();
+  const { isManager, isOwner } = useAuth();
   const isDesktop = useIsDesktop();
   const { conversationId, groupId, setConversation, overseeStaff } = useDesktopChat();
+  const { selectedPhoneNumberId, lines, noAccess } = useWaLine();
   const [groups, setGroups] = useState<Group[]>([]);
   const [folders, setFolders] = useState<GroupFolder[]>([]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
@@ -75,10 +78,18 @@ export default function GroupsScreen() {
   const dirGen = useRef(0);
 
   const load = useCallback(async () => {
+    if (noAccess) {
+      setGroups([]);
+      setArchivedGroups([]);
+      setFolders([]);
+      setLoading(false);
+      return;
+    }
     if (!hasData.current) setLoading(true);
     try {
       const qs = new URLSearchParams();
       if (overseeStaff) qs.set("staffId", overseeStaff.id);
+      if (selectedPhoneNumberId) qs.set("phoneNumberId", selectedPhoneNumberId);
       const archivedQs = new URLSearchParams(qs);
       archivedQs.set("archived", "1");
       const [active, hidden, folderRes] = await Promise.all([
@@ -100,7 +111,7 @@ export default function GroupsScreen() {
     } finally {
       setLoading(false);
     }
-  }, [overseeStaff]);
+  }, [overseeStaff, selectedPhoneNumberId, noAccess]);
 
   useFocusEffect(
     useCallback(() => {
@@ -185,7 +196,11 @@ export default function GroupsScreen() {
     setSaving(true);
     try {
       const { group } = await api<{ group: { id: string } }>("/groups", {
-        body: { name: name.trim(), description: description.trim() || undefined },
+        body: {
+          name: name.trim(),
+          description: description.trim() || undefined,
+          waPhoneNumberId: selectedPhoneNumberId ?? undefined,
+        },
       });
       const contactIds = [...selectedContactIds];
       if (contactIds.length) {
@@ -249,13 +264,13 @@ export default function GroupsScreen() {
     setSaving(true);
     try {
       const { folder } = await api<{ folder: GroupFolder }>("/groups/folders", {
-        body: { name: folderName.trim() },
+        body: { name: folderName.trim(), waPhoneNumberId: selectedPhoneNumberId ?? undefined },
       });
       setCreatingFolder(false);
       setFolderName("");
       setExpandedFolders((prev) => new Set([...prev, folder.id]));
       await load();
-      notify("Folder created", `${folder.name} is ready. Move groups into it from the list.`);
+      notify("Community created", `${folder.name} is ready. Move groups into it from the list.`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -273,7 +288,7 @@ export default function GroupsScreen() {
       });
       setRenamingFolder(null);
       await load();
-      notify("Folder renamed", `${renameFolderValue.trim()} was saved.`);
+      notify("Community renamed", `${renameFolderValue.trim()} was saved.`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -284,7 +299,7 @@ export default function GroupsScreen() {
   const deleteFolder = async (folder: GroupFolder) => {
     if (
       !(await confirm(
-        "Delete folder",
+        "Delete Community",
         `Delete "${folder.name}"? Groups inside return to the main list — they are not deleted.`,
         "Delete",
       ))
@@ -294,7 +309,7 @@ export default function GroupsScreen() {
     try {
       await api(`/groups/folders/${folder.id}`, { method: "DELETE" });
       await load();
-      notify("Folder deleted", `${folder.name} was removed. Groups are back in the main list.`);
+      notify("Community deleted", `${folder.name} was removed. Groups are back in the main list.`);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -315,8 +330,8 @@ export default function GroupsScreen() {
       return;
     }
     const destLabel = folderId
-      ? folders.find((f) => f.id === folderId)?.name ?? "that folder"
-      : "Outside folders";
+      ? folders.find((f) => f.id === folderId)?.name ?? "that Community"
+      : "Outside Communities";
     // Close the sheet before the confirm dialog — nested Modals on web often leave the sheet stuck open.
     setMovingGroup(null);
     if (
@@ -414,11 +429,13 @@ export default function GroupsScreen() {
           </Text>
         </View>
       )}
+      <NumberSwitcher onSwitched={() => { setSelectedGroupId(null); setConversation(null); }} />
       <OverseeBanner area="groups" />
-      {!overseeStaff ? (
+      {noAccess ? <NoLineAccessState /> : null}
+      {!overseeStaff && !noAccess ? (
         <View style={[styles.panelHeader, { paddingBottom: 12, flexDirection: "row", gap: 8, flexWrap: "wrap" }]}>
           <Button title="New group" icon="add" onPress={() => setCreating(true)} />
-          <Button title="New folder" icon="folder-outline" variant="ghost" onPress={() => setCreatingFolder(true)} />
+          <Button title="New Community" icon="layers-outline" variant="ghost" onPress={() => setCreatingFolder(true)} />
           {isManager ? (
             <Button
               title="Export All Groups (Excel)"
@@ -463,7 +480,7 @@ export default function GroupsScreen() {
               subtitle={
                 archivedGroups.length
                   ? "Active groups are empty. Open Archived groups below."
-                  : "Create a group and add contacts to start messaging. Use folders to organize groups."
+                  : "Create a group and add contacts to start messaging. Use Communities to organize groups."
               }
             />
           )
@@ -477,7 +494,7 @@ export default function GroupsScreen() {
                   { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4, fontWeight: "600", color: colors.text },
                 ]}
               >
-                Outside folders
+                Outside Communities
               </Text>
             );
           }
@@ -511,7 +528,7 @@ export default function GroupsScreen() {
                   <>
                     <IconButton
                       icon="create-outline"
-                      label="Rename folder"
+                      label="Rename Community"
                       onPress={() => {
                         setRenamingFolder(folder);
                         setRenameFolderValue(folder.name);
@@ -520,7 +537,7 @@ export default function GroupsScreen() {
                     <IconButton
                       icon="trash-outline"
                       color={colors.danger}
-                      label="Delete folder"
+                      label="Delete Community"
                       onPress={() => void deleteFolder(folder)}
                     />
                   </>
@@ -569,9 +586,16 @@ export default function GroupsScreen() {
                   <Text style={[styles.subtitle, { marginTop: 0 }]}>{formatTime(g.updatedAt)}</Text>
                 </View>
                 <View style={[styles.row, { justifyContent: "space-between", gap: 8, alignItems: "center" }]}>
-                  <Text style={[styles.subtitle, { flex: 1 }]} numberOfLines={1}>
+                  <Text style={[styles.subtitle, { flex: 1 }]} numberOfLines={2}>
                     {g.memberCount} members
                     {isManager && g.createdBy ? ` · by ${g.createdBy.name}` : ""}
+                    {isOwner && g.department ? ` · ${g.department.name}` : ""}
+                    {isOwner && g.waPhoneNumberId
+                      ? ` · ${lines.find((l) => l.phoneNumberId === g.waPhoneNumberId)?.label || g.waPhoneNumberId}`
+                      : ""}
+                    {isOwner && g.assignedUsers?.length
+                      ? ` · ${g.assignedUsers.length} assigned`
+                      : ""}
                     {(g.unreadMembers ?? 0) > 0
                       ? ` · ${g.unreadMembers} waiting`
                       : g.description
@@ -583,8 +607,8 @@ export default function GroupsScreen() {
               </View>
               {!overseeStaff && (folders.length > 0 || g.folderId) ? (
                 <IconButton
-                  icon="folder-outline"
-                  label="Move to folder"
+                  icon="layers-outline"
+                  label="Move to Community"
                   onPress={() => openMoveGroup(g)}
                 />
               ) : null}
@@ -664,34 +688,34 @@ export default function GroupsScreen() {
     <>
       <Sheet
         visible={creatingFolder}
-        title="New folder"
+        title="New Community"
         onClose={() => {
           setCreatingFolder(false);
           setFolderName("");
         }}
       >
         <Text style={[styles.subtitle, { marginBottom: 12 }]}>
-          Folders organize groups in your list. Groups stay the same — only where they appear changes.
+          Communities organize internal SeySend groups in your list. Groups stay the same — only where they appear changes.
         </Text>
         <Field
-          label="Folder name"
+          label="Community name"
           value={folderName}
           onChangeText={setFolderName}
-          placeholder="e.g. Colombo shops"
+          placeholder="e.g. Qatar Project"
           autoFocus
         />
-        <Button title="Create folder" onPress={createFolder} loading={saving} disabled={!folderName.trim()} />
+        <Button title="Create Community" onPress={createFolder} loading={saving} disabled={!folderName.trim()} />
       </Sheet>
       <Sheet
         visible={!!renamingFolder}
-        title="Rename folder"
+        title="Rename Community"
         onClose={() => setRenamingFolder(null)}
       >
         <Field
-          label="Folder name"
+          label="Community name"
           value={renameFolderValue}
           onChangeText={setRenameFolderValue}
-          placeholder="Folder name"
+          placeholder="Community name"
           autoFocus
         />
         <Button
@@ -703,14 +727,14 @@ export default function GroupsScreen() {
       </Sheet>
       <Sheet
         visible={!!movingGroup}
-        title="Move to folder"
+        title="Move to Community"
         onClose={() => {
           if (saving) return;
           setMovingGroup(null);
         }}
       >
         <Text style={[styles.subtitle, { marginBottom: 12 }]}>
-          {movingGroup ? `Choose where ${movingGroup.name} should appear, then confirm.` : ""}
+          {movingGroup ? `Choose which Community ${movingGroup.name} should appear in, then confirm.` : ""}
         </Text>
         <Pressable
           style={[
@@ -727,7 +751,7 @@ export default function GroupsScreen() {
             style={{ marginRight: 10 }}
           />
           <View style={{ flex: 1 }}>
-            <Text style={styles.title}>Outside folders</Text>
+            <Text style={styles.title}>Outside Communities</Text>
             <Text style={styles.subtitle}>Main groups list</Text>
           </View>
         </Pressable>
@@ -747,7 +771,7 @@ export default function GroupsScreen() {
                 style={{ marginRight: 10 }}
               />
               <View style={[styles.avatar, { backgroundColor: "#FEF3C7", width: 36, height: 36 }]}>
-                <Ionicons name="folder" size={18} color="#B45309" />
+                <Ionicons name="layers" size={18} color="#B45309" />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.title}>{f.name}</Text>
@@ -760,12 +784,12 @@ export default function GroupsScreen() {
         })}
         {folders.length === 0 ? (
           <Text style={[styles.subtitle, { marginTop: 8, marginBottom: 12 }]}>
-            Create a folder first, then move groups into it.
+            Create a Community first, then move groups into it.
           </Text>
         ) : null}
         <Button
           title="Move"
-          icon="folder-outline"
+          icon="layers-outline"
           onPress={() => void confirmMoveGroup()}
           loading={saving}
           disabled={

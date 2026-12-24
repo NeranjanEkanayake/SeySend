@@ -4,8 +4,9 @@ import { createAdapter } from "@socket.io/redis-adapter";
 import { config } from "../config.js";
 import { createRedis } from "../lib/redis.js";
 import { logger } from "../lib/logger.js";
-import { isManager, userFromAccessToken } from "../auth/middleware.js";
-import { COMPANY_ROOM, MANAGERS_ROOM, userRoom } from "./emitter.js";
+import { isOwner, userFromAccessToken } from "../auth/middleware.js";
+import { allowedWaPhoneNumberIds } from "../lib/access.js";
+import { lineRoom, OWNERS_ROOM, userRoom } from "./emitter.js";
 
 export function attachRealtime(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
@@ -25,11 +26,17 @@ export function attachRealtime(httpServer: HttpServer): Server {
     }
   });
 
-  io.on("connection", (socket) => {
+  io.on("connection", async (socket) => {
     const user = socket.data.user;
     socket.join(userRoom(user.id));
-    socket.join(COMPANY_ROOM);
-    if (isManager(user)) socket.join(MANAGERS_ROOM);
+    if (isOwner(user)) {
+      socket.join(OWNERS_ROOM);
+    } else {
+      const phoneIds = await allowedWaPhoneNumberIds(user);
+      for (const pid of phoneIds ?? []) {
+        socket.join(lineRoom(pid));
+      }
+    }
     logger.debug({ userId: user.id }, "socket connected");
   });
 

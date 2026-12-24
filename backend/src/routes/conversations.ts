@@ -12,12 +12,14 @@ import {
   conversationScope,
   ungroupedContact,
   getAccessibleConversation,
+  resolveQueryPhoneIds,
+  resolveRequiredPhoneId,
   withWaPhoneFilter,
 } from "../lib/access.js";
 import { serializeConversation, serializeMessage } from "../lib/serialize.js";
 import { contactAudience, emitTo } from "../realtime/emitter.js";
-import { currentUser, isManager, isOwner, requireAuth } from "../auth/middleware.js";
-import { activePhoneNumberId, getOrCreateConversation } from "../services/conversations.js";
+import { currentUser, isOwner, requireAuth } from "../auth/middleware.js";
+import { getOrCreateConversation } from "../services/conversations.js";
 import { queueDirectMessage } from "../services/outbound.js";
 import { markAsRead } from "../whatsapp/client.js";
 import { phoneSearchNeedles } from "../lib/phone.js";
@@ -30,30 +32,39 @@ const sender = { sentBy: { select: { id: true, name: true } } } as const;
 
 conversationsRouter.get("/", async (req, res) => {
   const user = currentUser(req);
-  const { search, unreadOnly, before, staffId } = z
+  const { search, unreadOnly, before, staffId, phoneNumberId } = z
     .object({
       search: z.string().trim().optional(),
       unreadOnly: z.string().optional().transform((v) => v === "true" || v === "1"),
       before: z.coerce.date().optional(),
-      /** Managers only: show chats in a staff member's scope (saved contacts + their groups). */
+      /** Owners only: show chats in a staff member's scope (saved contacts + their groups). */
       staffId: z.string().optional(),
+      /** Filter inbox to a specific authorized WhatsApp business phoneNumberId. */
+      phoneNumberId: z.string().trim().optional(),
     })
     .parse(req.query);
 
   if (staffId && !isOwner(user)) throw forbidden("Only the owner can oversee staff chats");
   if (staffId) {
     const staff = await prisma.user.findFirst({
-      where: { id: staffId, role: "STAFF", isActive: true },
+      where: { id: staffId, role: "STAFF", isActive: true, offboardedAt: null },
       select: { id: true },
     });
     if (!staff) throw notFound("Staff member not found");
   }
 
-  const phoneIds = await allowedWaPhoneNumberIds(user);
+  const phoneIds = await resolveQueryPhoneIds(user, phoneNumberId || undefined, {
+    singleDefault: false,
+  });
+  if (phoneIds !== null && phoneIds.length === 0) {
+    res.json({ conversations: [] });
+    return;
+  }
+
   const phoneMatches = search ? phoneSearchNeedles(search).map((digits) => ({ phone: { contains: digits } })) : [];
   const baseScope: Prisma.ConversationWhereInput = staffId
-    ? { contact: contactScopeForStaffId(staffId) }
-    : conversationScope(user);
+    ? { contact: contactScopeForStaffId(staffId, phoneIds) }
+    : conversationScope(user, phoneIds);
 
   const searchContact: Prisma.ContactWhereInput | undefined = search
     ? {
@@ -65,7 +76,9 @@ conversationsRouter.get("/", async (req, res) => {
       }
     : undefined;
 
-  // Inbox is for 1:1 chats that are not tied to a group. Group-member traffic lives under Groups.
+  const singleLineId = phoneIds?.length === 1 ? phoneIds[0] : undefined;
+
+  // Inbox is for 1:1 chats that are not tied to a group on this line. Group-member traffic lives under Groups.
   const where: Prisma.ConversationWhereInput = withWaPhoneFilter(
     {
       ...baseScope,
@@ -74,13 +87,12 @@ conversationsRouter.get("/", async (req, res) => {
       contact: {
         AND: [
           ...(baseScope.contact ? [baseScope.contact] : []),
-          ungroupedContact(),
+          ungroupedContact(singleLineId),
           ...(searchContact ? [searchContact] : []),
         ],
       },
     },
-    // Managers still default to the active line when not multi-line browsing; staff use assignments.
-    phoneIds === null ? [activePhoneNumberId()] : phoneIds,
+    phoneIds,
   );
 
   const conversations = await prisma.conversation.findMany({
@@ -92,22 +104,30 @@ conversationsRouter.get("/", async (req, res) => {
   res.json({ conversations: conversations.map(serializeConversation) });
 });
 
-/** Opens (or creates) the 1:1 thread for a saved contact. Prefer POST /contacts/start for a new phone number. */
+/** Opens (or creates) the 1:1 thread for a saved contact on an authorized WhatsApp number. */
 conversationsRouter.post("/start", async (req, res) => {
   const user = currentUser(req);
-  const { contactId } = z.object({ contactId: z.string().min(1) }).parse(req.body);
+  const { contactId, phoneNumberId } = z
+    .object({ contactId: z.string().min(1), phoneNumberId: z.string().trim().optional() })
+    .parse(req.body);
+  const targetPhoneId = await resolveRequiredPhoneId(user, phoneNumberId);
+  const allowed = await allowedWaPhoneNumberIds(user);
   const contact = await prisma.contact.findFirst({
-    where: { id: contactId, ...contactScope(user) },
+    where: { id: contactId, ...contactScope(user, allowed) },
   });
   if (!contact) throw notFound("Contact not found");
-  const conversation = await getOrCreateConversation(contact.id);
+  const conversation = await getOrCreateConversation(contact.id, targetPhoneId);
   res.json({ conversation: serializeConversation(conversation) });
 });
 
 conversationsRouter.get("/:id", async (req, res) => {
   const conversation = await getAccessibleConversation(currentUser(req), req.params.id);
   const groups = await prisma.group.findMany({
-    where: { archivedAt: null, members: { some: { contactId: conversation.contactId } } },
+    where: {
+      archivedAt: null,
+      OR: [{ waPhoneNumberId: conversation.waPhoneNumberId }, { waPhoneNumberId: null }],
+      members: { some: { contactId: conversation.contactId, archivedAt: null } },
+    },
     select: { id: true, name: true },
   });
   res.json({ conversation: serializeConversation(conversation), groups });
@@ -154,7 +174,7 @@ conversationsRouter.post("/:id/read", async (req, res) => {
   });
 
   // Push unread=0 so desktop/mobile badges clear immediately (not only on next poll).
-  const audience = await contactAudience(updated.contactId);
+  const audience = await contactAudience(updated.contactId, updated.waPhoneNumberId);
   emitTo(audience.rooms, "conversation:update", {
     ...serializeConversation(updated),
     sharedInbox: audience.sharedInbox,
@@ -165,7 +185,9 @@ conversationsRouter.post("/:id/read", async (req, res) => {
     orderBy: { createdAt: "desc" },
   });
   if (lastInbound?.waMessageId) {
-    markAsRead(lastInbound.waMessageId).catch((err) => logger.warn({ err }, "markAsRead failed"));
+    markAsRead(lastInbound.waMessageId, conversation.waPhoneNumberId).catch((err) =>
+      logger.warn({ err }, "markAsRead failed"),
+    );
   }
   res.status(204).end();
 });

@@ -5,7 +5,8 @@ import { enabled, wabaId } from "../auth/templatePermissions.js";
 import { prisma } from "../lib/prisma.js";
 import { variableHints } from "../whatsapp/templateValidation.js";
 import { logger } from "../lib/logger.js";
-import { requireAuth } from "../auth/middleware.js";
+import { currentUser, requireAuth } from "../auth/middleware.js";
+import { assertUserHasLineAccess } from "../lib/access.js";
 import { webhookQueue } from "../queues/index.js";
 import { signalTemplateChange } from "../queues/templateHints.js";
 import { getPickerCacheVersion } from "../whatsapp/templateBudget.js";
@@ -130,6 +131,19 @@ async function refreshCatalog() {
 }
 
 templatesRouter.get("/", async (req, res) => {
+  const requestedPhoneId = typeof req.query.phoneNumberId === "string" ? req.query.phoneNumberId.trim() : "";
+  if (requestedPhoneId && req.user) {
+    await assertUserHasLineAccess(currentUser(req), requestedPhoneId);
+    // If this line belongs to a different WABA than the default configured WABA, do not expose unrelated WABA templates.
+    const line = await prisma.waPhoneLine.findUnique({
+      where: { phoneNumberId: requestedPhoneId },
+      select: { wabaId: true },
+    });
+    if (line?.wabaId && wabaId && line.wabaId !== wabaId) {
+      res.json({ templates: [] });
+      return;
+    }
+  }
   const version = await getPickerCacheVersion();
   const invalidated = !!(version && cache && cache.ver !== version);
   if (!cache || invalidated || Date.now() - cache.at > 5 * 60_000 || req.query.refresh === "1") {

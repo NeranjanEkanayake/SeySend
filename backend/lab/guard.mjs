@@ -83,9 +83,9 @@ globalThis.fetch = async (input, init = {}) => {
     const response = await globalThis.mockGraph({ path, method, payload, url, init });
     if (response) return response;
   }
-  if (path === "900000000002/messages")
+  if (/^9000000000(?:02|12|13)\/messages$/.test(path))
     return Response.json({ messages: [{ id: "wamid.lab." + randomUUID() }] });
-  if (path === "900000000002/media") return Response.json({ id: "lab-media" });
+  if (/^9000000000(?:02|12|13)\/media$/.test(path)) return Response.json({ id: "lab-media" });
   if (path === "900000000001/message_templates" && method === "GET") return Response.json({ data: external });
   if (path === "900000000001/message_templates" && method === "POST") {
     const item = { ...payload, id: String(10001 + external.length), status: "PENDING" };

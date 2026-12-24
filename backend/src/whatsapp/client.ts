@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { collectTemplates, type ObserveTemplate } from "./catalog.js";
 import { config } from "../config.js";
 import { logger } from "../lib/logger.js";
+import { resolveLineForSend } from "../lib/waLines.js";
 
 const GRAPH = `https://graph.facebook.com/${config.WA_GRAPH_VERSION}`;
 
@@ -23,10 +24,11 @@ export class WhatsAppApiError extends Error {
   }
 }
 
-async function graph<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function graph<T>(path: string, init: RequestInit = {}, accessToken?: string): Promise<T> {
+  const token = accessToken || config.WA_ACCESS_TOKEN;
   const res = await fetch(`${GRAPH}${path}`, {
     ...init,
-    headers: { Authorization: `Bearer ${config.WA_ACCESS_TOKEN}`, ...(init.headers ?? {}) },
+    headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
   });
   const text = await res.text();
   const json = text ? JSON.parse(text) : {};
@@ -80,48 +82,87 @@ function toGraphBody(to: string, p: OutboundPayload) {
   }
 }
 
-export async function sendMessage(to: string, payload: OutboundPayload): Promise<string> {
+export async function sendMessage(
+  to: string,
+  payload: OutboundPayload,
+  phoneNumberId?: string,
+): Promise<string> {
+  const targetPhoneId = phoneNumberId || config.WA_PHONE_NUMBER_ID;
+  const creds = phoneNumberId
+    ? await resolveLineForSend(phoneNumberId)
+    : { phoneNumberId: targetPhoneId, accessToken: config.WA_ACCESS_TOKEN };
   if (config.WA_DRY_RUN) {
-    logger.info({ to, type: payload.type }, "[WA_DRY_RUN] send");
+    logger.info({ to, type: payload.type, phoneNumberId: creds.phoneNumberId }, "[WA_DRY_RUN] send");
     return `wamid.DRYRUN.${crypto.randomUUID()}`;
   }
-  const res = await graph<{ messages: { id: string }[] }>(`/${config.WA_PHONE_NUMBER_ID}/messages`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(toGraphBody(to, payload)),
-  });
+  const res = await graph<{ messages: { id: string }[] }>(
+    `/${creds.phoneNumberId}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(toGraphBody(to, payload)),
+    },
+    creds.accessToken,
+  );
   return res.messages[0].id;
 }
 
 /** Uploads a file to WhatsApp and returns a media ID (valid ~30 days, reusable across recipients). */
-export async function uploadMedia(buffer: Buffer, mime: string, filename: string): Promise<string> {
+export async function uploadMedia(
+  buffer: Buffer,
+  mime: string,
+  filename: string,
+  phoneNumberId?: string,
+): Promise<string> {
+  const targetPhoneId = phoneNumberId || config.WA_PHONE_NUMBER_ID;
+  const creds = phoneNumberId
+    ? await resolveLineForSend(phoneNumberId)
+    : { phoneNumberId: targetPhoneId, accessToken: config.WA_ACCESS_TOKEN };
   if (config.WA_DRY_RUN) return `DRYRUN_MEDIA_${crypto.randomUUID()}`;
   const form = new FormData();
   form.append("messaging_product", "whatsapp");
   form.append("type", mime);
   form.append("file", new Blob([new Uint8Array(buffer)], { type: mime }), filename);
-  const res = await graph<{ id: string }>(`/${config.WA_PHONE_NUMBER_ID}/media`, {
-    method: "POST",
-    body: form,
-  });
+  const res = await graph<{ id: string }>(
+    `/${creds.phoneNumberId}/media`,
+    {
+      method: "POST",
+      body: form,
+    },
+    creds.accessToken,
+  );
   return res.id;
 }
 
 /** Downloads media sent by a WhatsApp user (IDs from webhooks expire after ~7 days). */
-export async function downloadMedia(mediaId: string): Promise<{ buffer: Buffer; mime: string }> {
-  const info = await graph<{ url: string; mime_type: string }>(`/${mediaId}`);
-  const res = await fetch(info.url, { headers: { Authorization: `Bearer ${config.WA_ACCESS_TOKEN}` } });
+export async function downloadMedia(
+  mediaId: string,
+  phoneNumberId?: string,
+): Promise<{ buffer: Buffer; mime: string }> {
+  const creds = phoneNumberId
+    ? await resolveLineForSend(phoneNumberId)
+    : { phoneNumberId: config.WA_PHONE_NUMBER_ID, accessToken: config.WA_ACCESS_TOKEN };
+  const info = await graph<{ url: string; mime_type: string }>(`/${mediaId}`, {}, creds.accessToken);
+  const res = await fetch(info.url, { headers: { Authorization: `Bearer ${creds.accessToken}` } });
   if (!res.ok) throw new WhatsAppApiError(`Media download failed`, undefined, res.status);
   return { buffer: Buffer.from(await res.arrayBuffer()), mime: info.mime_type };
 }
 
-export async function markAsRead(waMessageId: string): Promise<void> {
+export async function markAsRead(waMessageId: string, phoneNumberId?: string): Promise<void> {
   if (config.WA_DRY_RUN) return;
-  await graph(`/${config.WA_PHONE_NUMBER_ID}/messages`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messaging_product: "whatsapp", status: "read", message_id: waMessageId }),
-  });
+  const targetPhoneId = phoneNumberId || config.WA_PHONE_NUMBER_ID;
+  const creds = phoneNumberId
+    ? await resolveLineForSend(phoneNumberId)
+    : { phoneNumberId: targetPhoneId, accessToken: config.WA_ACCESS_TOKEN };
+  await graph(
+    `/${creds.phoneNumberId}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", status: "read", message_id: waMessageId }),
+    },
+    creds.accessToken,
+  );
 }
 
 export interface WaTemplate {

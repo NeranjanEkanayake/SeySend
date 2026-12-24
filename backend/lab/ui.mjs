@@ -187,6 +187,26 @@ export async function browser(web) {
     check(
       "English default, three labels, mobile Unicode previews, no translation and Sinhala draft with Submit button",
     );
+    // Verify Enterprise 40 Plus Team Hierarchy, WhatsApp Numbers, and Communities on desktop & mobile
+    await width(1280, 820);
+    await delay(300);
+    await click("Groups");
+    await see("New Community");
+    assert(await js("document.documentElement.scrollWidth<=window.innerWidth"));
+    await click("Team");
+    await see("Team & Numbers");
+    await see("Enterprise 40 Plus");
+    await see("Owners");
+    await click("WhatsApp Numbers");
+    await see("Primary Lab Line");
+    await click("Departments");
+    await see("Add Department / Project");
+    await width(390, 844);
+    await delay(300);
+    assert(await js("document.documentElement.scrollWidth<=window.innerWidth"));
+    check("Enterprise 40 Plus desktop & 390px mobile Team Hierarchy, WhatsApp Numbers, Departments, and Communities");
+    await width(1280, 820);
+    await delay(200);
     await call("Page.navigate", { url: web + "/?lab=STAFF" });
     await see("Inbox");
     await delay(600);

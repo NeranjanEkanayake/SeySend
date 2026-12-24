@@ -21,6 +21,8 @@ import { uploadsRouter } from "./routes/uploads.js";
 import { mediaRouter } from "./routes/media.js";
 import { templatesRouter, webhookRouter } from "./routes/whatsapp.js";
 import { managementRouter } from "./routes/templateManagement.js";
+import { waLinesRouter } from "./routes/waLines.js";
+import { departmentsRouter } from "./routes/departments.js";
 
 const downloadsDir = process.env.DOWNLOADS_DIR
   ? path.resolve(process.env.DOWNLOADS_DIR)
@@ -79,6 +81,8 @@ app.use(
 
 app.use("/api/auth", authRouter);
 app.use("/api/users", usersRouter);
+app.use("/api/wa-lines", waLinesRouter);
+app.use("/api/departments", departmentsRouter);
 app.use("/api/groups", groupsRouter);
 app.use("/api/contacts", contactsRouter);
 app.use("/api/conversations", conversationsRouter);

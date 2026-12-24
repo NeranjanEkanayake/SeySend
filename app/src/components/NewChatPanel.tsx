@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import { ApiError, api } from "@/lib/api";
 import { useDesktopChat } from "@/lib/desktopChat";
+import { useWaLine } from "@/lib/waLineContext";
 import { ContentColumn, FORM_COLUMN_MAX, useIsDesktop } from "@/lib/layout";
 import { formatPhone } from "@/lib/format";
 import type { Conversation, SavedContact } from "@/lib/types";
@@ -50,6 +51,7 @@ export function NewChatPanel({
   const isDesktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const { openChat } = useDesktopChat();
+  const { selectedPhoneNumberId } = useWaLine();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [contacts, setContacts] = useState<SavedContact[]>([]);
   const [total, setTotal] = useState(0);
@@ -78,6 +80,7 @@ export function NewChatPanel({
   const fetchPage = useCallback(async (skip: number) => {
     const qs = new URLSearchParams({ limit: String(PAGE_SIZE), skip: String(skip) });
     if (query) qs.set("search", query);
+    if (selectedPhoneNumberId) qs.set("phoneNumberId", selectedPhoneNumberId);
     return api<{ contacts: SavedContact[]; total?: number; hasMore: boolean }>(`/contacts?${qs}`);
   }, [query]);
 
@@ -152,7 +155,7 @@ export function NewChatPanel({
         return;
       }
       const { conversation } = await api<{ conversation: Conversation }>("/conversations/start", {
-        body: { contactId: c.id },
+        body: { contactId: c.id, phoneNumberId: selectedPhoneNumberId ?? undefined },
       });
       goToChat(conversation.id);
     } catch (e) {
@@ -200,7 +203,11 @@ export function NewChatPanel({
       const { contact, conversation } = await api<{ contact: SavedContact; conversation: Conversation }>(
         "/contacts/start",
         {
-          body: { phone: phone.trim(), name: name.trim() || undefined },
+          body: {
+            phone: phone.trim(),
+            name: name.trim() || undefined,
+            phoneNumberId: selectedPhoneNumberId ?? undefined,
+          },
         },
       );
       await notify(

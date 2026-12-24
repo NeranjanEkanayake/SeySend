@@ -58,7 +58,7 @@ authRouter.post("/login", loginLimiter, async (req, res) => {
 
   const user = await prisma.user.findUnique({ where: { email } });
   const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
-  if (!user || !ok || !user.isActive) {
+  if (!user || !ok || !user.isActive || user.offboardedAt) {
     await audit(req, "auth.login_failed", undefined, { email });
     throw unauthorized("Invalid email or password");
   }

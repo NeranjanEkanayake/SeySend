@@ -394,6 +394,7 @@ export function ChatPane({
           contentContainerStyle={{ flexGrow: 1, paddingVertical: 8 }}
         />
         <Composer
+          draftKey={`${conversation.id}:${conversation.waPhoneNumberId ?? "default"}`}
           onSend={send}
           freeFormAllowed={conversation.windowOpen}
           windowNotice={

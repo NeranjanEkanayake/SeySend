@@ -1,14 +1,14 @@
 import { config } from "../config.js";
 import { prisma } from "../lib/prisma.js";
 
-/** Until multiple business numbers are enabled, every thread belongs to the configured number. */
+/** Default primary business phone number ID from server config. */
 export const activePhoneNumberId = () => config.WA_PHONE_NUMBER_ID || "default";
 
-export function getOrCreateConversation(contactId: string) {
-  const waPhoneNumberId = activePhoneNumberId();
+export function getOrCreateConversation(contactId: string, waPhoneNumberId?: string) {
+  const targetPhoneId = waPhoneNumberId || activePhoneNumberId();
   return prisma.conversation.upsert({
-    where: { contactId_waPhoneNumberId: { contactId, waPhoneNumberId } },
-    create: { contactId, waPhoneNumberId },
+    where: { contactId_waPhoneNumberId: { contactId, waPhoneNumberId: targetPhoneId } },
+    create: { contactId, waPhoneNumberId: targetPhoneId },
     update: {},
     include: { contact: true },
   });

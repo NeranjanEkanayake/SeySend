@@ -6,11 +6,13 @@ import { api } from "@/lib/api";
 import { useRealtime } from "@/lib/realtime";
 import { useIsDesktop } from "@/lib/layout";
 import { useDesktopChat } from "@/lib/desktopChat";
+import { useWaLine } from "@/lib/waLineContext";
 import type { Conversation } from "@/lib/types";
 import { formatPhone } from "@/lib/format";
 import { ConversationList } from "@/components/ConversationList";
 import { ChatEmptyState, ChatPane } from "@/components/ChatPane";
 import { NewChatPanel } from "@/components/NewChatPanel";
+import { NoLineAccessState, NumberSwitcher } from "@/components/NumberSwitcher";
 import { OverseeBanner } from "@/components/OverseeBanner";
 import { GroupAssignSheet } from "@/components/GroupAssignSheet";
 import { Banner, Button, ErrorText, Fab, Field, Screen, Segmented, colors, styles } from "@/components/ui";
@@ -18,7 +20,8 @@ import { Banner, Button, ErrorText, Fab, Field, Screen, Segmented, colors, style
 export default function InboxScreen() {
   const navigation = useNavigation();
   const isDesktop = useIsDesktop();
-  const { conversationId, groupId, overseeStaff } = useDesktopChat();
+  const { conversationId, groupId, setConversation, overseeStaff } = useDesktopChat();
+  const { selectedPhoneNumberId, noAccess } = useWaLine();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [search, setSearch] = useState("");
@@ -31,7 +34,7 @@ export default function InboxScreen() {
   const [assignOpen, setAssignOpen] = useState(false);
   const hasData = useRef(false);
   const requestGen = useRef(0);
-  const scopeKey = overseeStaff?.id ?? "self";
+  const scopeKey = `${overseeStaff?.id ?? "self"}:${selectedPhoneNumberId ?? "none"}`;
   const seenScope = useRef(scopeKey);
 
   useLayoutEffect(() => {
@@ -55,6 +58,12 @@ export default function InboxScreen() {
       seenScope.current = scopeKey;
       setConversations([]);
       hasData.current = false;
+      setConversation(null);
+    }
+    if (noAccess) {
+      setConversations([]);
+      setLoading(false);
+      return;
     }
     // Soft refresh: keep previous list visible (no spinner flash on tab switch).
     if (!hasData.current) setLoading(true);
@@ -63,6 +72,7 @@ export default function InboxScreen() {
       if (filter === "unread") qs.set("unreadOnly", "true");
       if (query) qs.set("search", query);
       if (overseeStaff) qs.set("staffId", overseeStaff.id);
+      if (selectedPhoneNumberId) qs.set("phoneNumberId", selectedPhoneNumberId);
       const { conversations: next } = await api<{ conversations: Conversation[] }>(`/conversations?${qs}`);
       if (gen !== requestGen.current) return;
       setConversations(next);
@@ -74,7 +84,7 @@ export default function InboxScreen() {
     } finally {
       if (gen === requestGen.current) setLoading(false);
     }
-  }, [filter, query, overseeStaff, scopeKey]);
+  }, [filter, query, overseeStaff, scopeKey, selectedPhoneNumberId, noAccess, setConversation]);
 
   useFocusEffect(
     useCallback(() => {
@@ -86,6 +96,9 @@ export default function InboxScreen() {
   listRef.current = conversations;
 
   useRealtime<Conversation & { sharedInbox?: boolean }>("conversation:update", (c) => {
+    if (selectedPhoneNumberId && c.waPhoneNumberId && c.waPhoneNumberId !== selectedPhoneNumberId) {
+      return;
+    }
     const prev = listRef.current;
     const exists = prev.some((x) => x.id === c.id);
     if (!exists) {
@@ -201,7 +214,11 @@ export default function InboxScreen() {
           )}
         </View>
       )}
+      <NumberSwitcher onSwitched={() => setConversation(null)} />
       <OverseeBanner area="inbox" />
+      {noAccess ? (
+        <NoLineAccessState />
+      ) : null}
       {!overseeStaff ? (
         <Banner tone="info">
           These customers are not in a group yet. The whole team can see them here and add them to a group. Group replies

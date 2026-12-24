@@ -8,6 +8,8 @@ import { outboundQueue } from "../queues/index.js";
 import { emitTo, roomsForContact } from "../realtime/emitter.js";
 import { sendMessage, uploadMedia, WhatsAppApiError, type OutboundPayload } from "../whatsapp/client.js";
 import { classifyMedia, normalizeMimeForWhatsApp } from "../whatsapp/media.js";
+import { assertUserHasLineAccess } from "../lib/access.js";
+import { resolveLineForSend } from "../lib/waLines.js";
 import type { AuthUser } from "../auth/middleware.js";
 import { fillTemplateParams, isWindowOpen } from "./conversations.js";
 import { onBroadcastMessageResult } from "./broadcasts.js";
@@ -55,10 +57,17 @@ const withSender = { sentBy: { select: { id: true, name: true } } } as const;
 /** 1:1 message from the app to a single contact. */
 export async function queueDirectMessage(
   user: AuthUser,
-  conversation: { id: string; lastInboundAt: Date | null; contact: { id: string; name: string | null; optedOutAt: Date | null } },
+  conversation: {
+    id: string;
+    waPhoneNumberId: string;
+    lastInboundAt: Date | null;
+    contact: { id: string; name: string | null; optedOutAt: Date | null };
+  },
   input: ComposeInput,
   groupId?: string,
 ) {
+  await assertUserHasLineAccess(user, conversation.waPhoneNumberId);
+  await resolveLineForSend(conversation.waPhoneNumberId);
   if (conversation.contact.optedOutAt) throw badRequest("This contact has opted out of messages");
   // Recheck immediately before queueing — only inbound messages open the Meta customer service window.
   if (input.kind !== "template" && !isWindowOpen(conversation.lastInboundAt)) {
@@ -89,22 +98,30 @@ export async function queueDirectMessage(
   });
   await outboundQueue.add("send", { messageId: message.id }, { jobId: message.id });
 
-  emitTo(await roomsForContact(conversation.contact.id), "message:new", serializeMessage(message));
+  emitTo(
+    await roomsForContact(conversation.contact.id, conversation.waPhoneNumberId),
+    "message:new",
+    serializeMessage(message),
+  );
   return message;
 }
 
-async function ensureWaMediaId(message: Message & { broadcast: { waMediaId: string | null } | null }) {
+async function ensureWaMediaId(
+  message: Message & { broadcast: { waMediaId: string | null } | null },
+  phoneNumberId: string,
+) {
   if (message.waMediaId) return message.waMediaId;
   if (message.broadcast?.waMediaId) return message.broadcast.waMediaId;
   if (!message.mediaKey) throw new Error("Media message without media");
   const buffer = await getObjectBuffer(message.mediaKey);
-  const waMediaId = await uploadMedia(buffer, message.mediaMime!, message.mediaFilename ?? "file");
+  const waMediaId = await uploadMedia(buffer, message.mediaMime!, message.mediaFilename ?? "file", phoneNumberId);
   await prisma.message.update({ where: { id: message.id }, data: { waMediaId } });
   return waMediaId;
 }
 
 async function buildPayload(
   message: Message & { broadcast: { waMediaId: string | null } | null },
+  phoneNumberId: string,
 ): Promise<OutboundPayload> {
   switch (message.type) {
     case "TEXT":
@@ -118,13 +135,17 @@ async function buildPayload(
       };
     case "IMAGE":
     case "VIDEO":
-      return { type: message.type === "IMAGE" ? "image" : "video", mediaId: await ensureWaMediaId(message), caption: message.body ?? undefined };
+      return {
+        type: message.type === "IMAGE" ? "image" : "video",
+        mediaId: await ensureWaMediaId(message, phoneNumberId),
+        caption: message.body ?? undefined,
+      };
     case "AUDIO":
-      return { type: "audio", mediaId: await ensureWaMediaId(message) };
+      return { type: "audio", mediaId: await ensureWaMediaId(message, phoneNumberId) };
     case "DOCUMENT":
       return {
         type: "document",
-        mediaId: await ensureWaMediaId(message),
+        mediaId: await ensureWaMediaId(message, phoneNumberId),
         filename: message.mediaFilename ?? undefined,
         caption: message.body ?? undefined,
       };
@@ -137,9 +158,13 @@ async function updateAndEmit(id: string, data: Prisma.MessageUpdateInput) {
   const message = await prisma.message.update({
     where: { id },
     data,
-    include: { ...withSender, conversation: { select: { contactId: true } } },
+    include: { ...withSender, conversation: { select: { contactId: true, waPhoneNumberId: true } } },
   });
-  emitTo(await roomsForContact(message.conversation.contactId), "message:update", serializeMessage(message));
+  emitTo(
+    await roomsForContact(message.conversation.contactId, message.conversation.waPhoneNumberId),
+    "message:update",
+    serializeMessage(message),
+  );
   return message;
 }
 
@@ -151,13 +176,19 @@ export async function processOutbound(messageId: string): Promise<void> {
   });
   if (!message || message.status !== "QUEUED") return;
 
+  const phoneNumberId = message.conversation.waPhoneNumberId;
   try {
-    const payload = await buildPayload(message);
-    const waMessageId = await sendMessage(message.conversation.contact.phone, payload);
+    const payload = await buildPayload(message, phoneNumberId);
+    const waMessageId = await sendMessage(message.conversation.contact.phone, payload, phoneNumberId);
     await updateAndEmit(message.id, { status: "SENT", waMessageId });
     if (message.broadcastId) await onBroadcastMessageResult(message.broadcastId, "sent");
   } catch (err) {
     if (err instanceof WhatsAppApiError && !err.retryable) {
+      await markOutboundFailed(message.id, err);
+      return;
+    }
+    // Non-retryable line unavailability errors (disabled/disconnected/unconfigured line)
+    if (err && typeof err === "object" && "status" in err && Number((err as { status: number }).status) < 500) {
       await markOutboundFailed(message.id, err);
       return;
     }

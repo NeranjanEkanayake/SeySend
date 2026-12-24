@@ -5,8 +5,10 @@ import { Ionicons } from "@expo/vector-icons";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useDesktopChat } from "@/lib/desktopChat";
+import { useWaLine } from "@/lib/waLineContext";
 import type { Conversation, SavedContact } from "@/lib/types";
 import { formatPhone } from "@/lib/format";
+import { NoLineAccessState, NumberSwitcher } from "@/components/NumberSwitcher";
 import { OverseeBanner } from "@/components/OverseeBanner";
 import { ContentColumn, LIST_COLUMN_MAX } from "@/lib/layout";
 import {
@@ -35,6 +37,7 @@ type ContactsPage = {
 export default function ContactsScreen() {
   const { isManager } = useAuth();
   const { openChat, overseeStaff } = useDesktopChat();
+  const { selectedPhoneNumberId, noAccess } = useWaLine();
   const [contacts, setContacts] = useState<SavedContact[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -65,13 +68,21 @@ export default function ContactsScreen() {
       });
       if (query) qs.set("search", query);
       if (overseeStaff) qs.set("staffId", overseeStaff.id);
+      if (selectedPhoneNumberId) qs.set("phoneNumberId", selectedPhoneNumberId);
       return api<ContactsPage>(`/contacts?${qs}`);
     },
-    [query, overseeStaff],
+    [query, overseeStaff, selectedPhoneNumberId],
   );
 
   const load = useCallback(async () => {
     const gen = ++requestGen.current;
+    if (noAccess) {
+      setContacts([]);
+      setTotal(0);
+      setHasMore(false);
+      setLoading(false);
+      return;
+    }
     if (!hasData.current) setLoading(true);
     try {
       const page = await fetchPage(0);
@@ -128,7 +139,7 @@ export default function ContactsScreen() {
         return;
       }
       const { conversation } = await api<{ conversation: Conversation }>("/conversations/start", {
-        body: { contactId: c.id },
+        body: { contactId: c.id, phoneNumberId: selectedPhoneNumberId ?? undefined },
       });
       openChat(conversation.id);
     } catch (e) {
@@ -246,7 +257,9 @@ export default function ContactsScreen() {
             <View style={{ height: 4 }} />
           )}
 
-          <OverseeBanner area="contacts" />
+          <NumberSwitcher />
+      <OverseeBanner area="contacts" />
+      {noAccess ? <NoLineAccessState /> : null}
           <ErrorText>{error}</ErrorText>
           <FlatList
             style={{ flex: 1 }}
